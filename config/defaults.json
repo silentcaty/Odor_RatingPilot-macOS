@@ -1,0 +1,36 @@
+{
+  "execute_hardware": false,
+  "mapping_confirmed": false,
+  "delay_calibrated": false,
+  "port": null,
+  "active_profile": "original",
+  "batch": "I",
+  "fullscreen": true,
+  "window_size": [
+    1280,
+    800
+  ],
+  "white_s": 2.0,
+  "yellow_s": 2.0,
+  "green_s": 3.0,
+  "delay_ms": 500.0,
+  "inter_trial_s": 15.0,
+  "question_gap_s": 0.8,
+  "response_timeout_s": 0,
+  "rest_every": 0,
+  "rest_s": 0.0,
+  "repeats": 1,
+  "randomize": true,
+  "seed_salt": "odor_screening_v1",
+  "timing_tolerance_s": 0.05,
+  "include_irritation": false,
+  "grouping_draft": {
+    "positive_min": 5,
+    "negative_max": 3,
+    "familiar_min": 5,
+    "unfamiliar_max": 3,
+    "irritation_max": 2,
+    "memory_positive_min": 4,
+    "memory_negative_max": 2
+  }
+}

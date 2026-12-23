@@ -1,0 +1,120 @@
+"""Named parameter controls shared by the standalone editor and task startup."""
+from __future__ import annotations
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from protocol import load_protocol, number
+from profiles import DEFAULT_CONFIG, connection_summary
+from storage import atomic_write_text
+
+NUMERIC_FIELDS = (
+    ("white_s", "气味前白色十字（秒）"),
+    ("yellow_s", "黄色准备（秒）"),
+    ("green_s", "绿色吸气提示（秒）"),
+    ("inter_trial_s", "试次间隔，含评分（秒）"),
+    ("delay_ms", "delay：绿色前提前开阀（毫秒）"),
+)
+PERSISTED_FIELDS = [key for key, _ in NUMERIC_FIELDS] + [
+    "delay_calibrated", "batch", "execute_hardware", "fullscreen", "port", "mapping_confirmed"]
+
+
+def write_defaults(path, values):
+    path = Path(path)
+    original = json.loads(path.read_text(encoding="utf-8-sig"))
+    if "active_profile" in original:
+        keys = [k for k, _ in NUMERIC_FIELDS] + ["fullscreen", "port", "repeats", "randomize"]
+        if original["active_profile"] == values["active_profile"]:
+            keys.append("batch")
+        original.update({key: values[key] for key in keys})
+        original.update(execute_hardware=False, mapping_confirmed=False, delay_calibrated=False)
+    else:
+        original.update({key: values[key] for key in PERSISTED_FIELDS})
+    atomic_write_text(path, json.dumps(original, ensure_ascii=False, indent=2)+"\n")
+
+
+def show_settings(config_path, cfg, participant=None, room="1", include_identity=True,
+                  for_execution=True, before_show=None, forced_execute=None):
+    from psychopy import gui
+    values = dict(cfg)
+    last_error = ""
+    while True:
+        dlg = gui.Dlg(title="气味实验参数设置", labelButtonOK="开始实验" if include_identity else "应用设置",
+                      labelButtonCancel="取消")
+        # Some PsychoPy Qt releases keep the stock OK/Cancel captions.
+        if hasattr(dlg, "okBtn"):
+            dlg.okBtn.setText("开始实验" if include_identity else "应用设置")
+            dlg.cancelBtn.setText("取消")
+        if last_error:
+            dlg.addText(last_error, color="red")
+        if "material_profile" in cfg:
+            dlg.addText(f'材料版本  {cfg["material_profile"]["name"]}  ·  {cfg["batch"]} 批')
+            dlg.addText(connection_summary(cfg["material_profile"], cfg["batch"]))
+        dlg.addText("间隔从绿色结束计时，含评分；未满才补足，超时不再等。")
+        if cfg["clean_air_channel"] is not None:
+            dlg.addText(f'清洁空气 CH{cfg["clean_air_channel"]}：开始、评分及休息持续吹气；'
+                        '递送时连续关空气、开气味，结束后立即切回。')
+        fields = []
+
+        def add(key, label, initial, choices=None, tip=""):
+            dlg.addField(label, initial=initial, choices=choices, tip=tip)
+            fields.append((key, label))
+
+        if include_identity:
+            add("participant", "被试编号", participant or "")
+            add("room", "房间", room, choices=["1", "2"])
+        for key, label in NUMERIC_FIELDS:
+            add(key, label, str(values[key]))
+        add("delay_calibrated", "全局 delay 已完成鼻端实测", bool(values["delay_calibrated"]),
+            tip="尚未测量时请保持不勾选，使用演示模式。")
+        dlg.addText("例：1200 ms = 1.2 秒，绿色出现前 1.2 秒发送开阀指令。")
+        dlg.addText("通道延迟留空时使用全局值。真实控制和核对状态仅本次有效。" if "material_profile" in cfg
+                    else "CSV 的通道 delay 留空时使用上面的全局 delay。")
+        if "material_profile" not in cfg:
+            add("batch", "当前气味批次", str(values["batch"]))
+        preview, real = "演示（不连接仪器）", "真实控制"
+        mode_choices = [preview, real] if forced_execute is None else [real if forced_execute else preview]
+        add("mode", "运行模式", real if values["execute_hardware"] else preview, choices=mode_choices)
+        add("port", "串口（留空自动查找）", values["port"] or "", tip="填写完整设备路径，例如 /dev/cu.usbmodem1101")
+        add("fullscreen", "全屏呈现", bool(values["fullscreen"]))
+        add("mapping_confirmed", "已核对当前批次的瓶子与通道", bool(values["mapping_confirmed"]))
+        add("save_defaults", "保存参数，下次继续使用", True)
+        if hasattr(dlg, "requiredMsg"):
+            dlg.requiredMsg.hide()
+        if before_show:
+            before_show(dlg)
+        dlg.show()
+        if not dlg.OK:
+            return None
+        raw = {key: dlg.data[label] if isinstance(dlg.data, Mapping) else dlg.data[i]
+               for i, (key, label) in enumerate(fields)}
+        participant = str(raw.get("participant", participant or "")).strip()
+        room = str(raw.get("room", room))
+        try:
+            if include_identity and not participant:
+                raise ValueError("请填写被试编号。")
+            for key, _ in NUMERIC_FIELDS:
+                values[key] = number(raw[key], key, strictly_positive=key in ("white_s", "yellow_s", "green_s"))
+            values.update(delay_calibrated=bool(raw["delay_calibrated"]), batch=str(raw.get("batch", cfg["batch"])).strip(),
+                          execute_hardware=raw["mode"] == real, port=str(raw["port"]).strip() or None,
+                          fullscreen=bool(raw["fullscreen"]), mapping_confirmed=bool(raw["mapping_confirmed"]))
+            updated, odors = load_protocol(config_path,
+                                           execute_override=forced_execute,
+                                           overrides={key: values[key] for key in PERSISTED_FIELDS},
+                                           profile_id=cfg.get("active_profile"),
+                                           validate_hardware=for_execution)
+            if raw["save_defaults"]:
+                write_defaults(config_path, updated)
+            return updated, odors, participant, room
+        except (ValueError, OSError) as exc:
+            last_error = str(exc)
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="只设置气味实验参数，不连接设备或开始试次")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    args = parser.parse_args()
+    cfg, _ = load_protocol(args.config, validate_hardware=False)
+    result = show_settings(args.config, cfg, include_identity=False, for_execution=False)
+    if result is not None:
+        print("参数已应用。此工具没有连接串口或开始实验。")

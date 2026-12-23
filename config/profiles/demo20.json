@@ -1,0 +1,334 @@
+{
+  "name": "演示 · 20 种（原表前 20 项）",
+  "notes": "仅作演示。沿用原表前 20 项，省略末项机油。配制与接管请按实际情况另存核对。",
+  "boxes": [
+    {
+      "box_id": "A",
+      "name": "A 盒",
+      "slots": [
+        {
+          "operator_label": "甜橙",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O01",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 1,
+          "role": "odor"
+        },
+        {
+          "operator_label": "铃兰",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O02",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 2,
+          "role": "odor"
+        },
+        {
+          "operator_label": "雪松",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O03",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 3,
+          "role": "odor"
+        },
+        {
+          "operator_label": "苦艾酒",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O04",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 4,
+          "role": "odor"
+        },
+        {
+          "operator_label": "蛋糕",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O05",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 5,
+          "role": "odor"
+        },
+        {
+          "operator_label": "香蕉",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O06",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 6,
+          "role": "odor"
+        }
+      ]
+    },
+    {
+      "box_id": "B",
+      "name": "B 盒",
+      "slots": [
+        {
+          "operator_label": "烤红薯",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O07",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 1,
+          "role": "odor"
+        },
+        {
+          "operator_label": "爆玉米",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O08",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 2,
+          "role": "odor"
+        },
+        {
+          "operator_label": "皮革",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O09",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 3,
+          "role": "odor"
+        },
+        {
+          "operator_label": "动物",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O10",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 4,
+          "role": "odor"
+        },
+        {
+          "operator_label": "含羞草",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O11",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 5,
+          "role": "odor"
+        },
+        {
+          "operator_label": "清洁空气",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 6,
+          "role": "clean_air"
+        }
+      ]
+    },
+    {
+      "box_id": "C",
+      "name": "C 盒",
+      "slots": [
+        {
+          "operator_label": "丁醇",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O13",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 1,
+          "role": "odor"
+        },
+        {
+          "operator_label": "湿润土壤",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O14",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 2,
+          "role": "odor"
+        },
+        {
+          "operator_label": "根茎土壤",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O15",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 3,
+          "role": "odor"
+        },
+        {
+          "operator_label": "DMTS",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O16",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 4,
+          "role": "odor"
+        },
+        {
+          "operator_label": "PEA",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O17",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 5,
+          "role": "odor"
+        },
+        {
+          "operator_label": "alpha Pinene",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O18",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 6,
+          "role": "odor"
+        }
+      ]
+    },
+    {
+      "box_id": "D",
+      "name": "D 盒",
+      "slots": [
+        {
+          "operator_label": "Geraniol",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O19",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 1,
+          "role": "odor"
+        },
+        {
+          "operator_label": "鸢尾",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O20",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 2,
+          "role": "odor"
+        },
+        {
+          "operator_label": "三甲氨",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "O21",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 3,
+          "role": "odor"
+        },
+        {
+          "operator_label": "空瓶",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 4,
+          "role": "empty"
+        },
+        {
+          "operator_label": "空瓶",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 5,
+          "role": "empty"
+        },
+        {
+          "operator_label": "清洁空气",
+          "concentration": "",
+          "unit": "",
+          "odor_id": "",
+          "solvent": "",
+          "lot": "",
+          "onset_delay_ms": "",
+          "notes": "",
+          "slot": 6,
+          "role": "clean_air"
+        }
+      ]
+    }
+  ],
+  "batches": [
+    {
+      "batch": "I",
+      "left": "A",
+      "right": "B"
+    },
+    {
+      "batch": "II",
+      "left": "C",
+      "right": "D"
+    }
+  ],
+  "id": "demo20",
+  "schema": 3,
+  "based_on": "original",
+  "saved_at": ""
+}

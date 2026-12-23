@@ -1,0 +1,9 @@
+# 推荐用 macOS 版 PsychoPy Standalone。以下是本机自带依赖的版本记录。
+# 此清单用于核对，另需系统框架、PsychoPy 传递依赖和真机 USB 驱动。
+PsychoPy==2026.2.4
+PyQt6==6.11.0
+pyserial==3.5
+matplotlib==3.11.1
+numpy==2.2.5
+pyobjc-framework-Cocoa
+pyobjc-framework-Quartz
