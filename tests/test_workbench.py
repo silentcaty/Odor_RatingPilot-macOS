@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "app"))
 try:
     from editor import NAME, CONCENTRATION
     from record_browser import RecordBrowser
+    from telemetry import RESPIRATION_FOLDER_PREFIX
     from workbench import C, W, Workbench
 except ImportError as exc:
     if not str(exc.name).startswith("PyQt6"):
@@ -311,8 +312,63 @@ class WorkbenchTests(unittest.TestCase):
         win.batch.setCurrentText("II")
         self.assertEqual(len(win.settings()[1]), 9)
         self.assertTrue(win.view.isChecked() and win.signal.isChecked())
+        self.assertFalse(win.record.isChecked())
         win.mode.setCurrentIndex(1)
-        self.assertFalse(win.signal.isChecked() or win.record.isChecked())
+        self.assertFalse(win.signal.isChecked())
+        self.assertTrue(win.record.isChecked() and win.record.isEnabled())
+        win.mode.setCurrentIndex(0)
+        self.assertFalse(win.record.isChecked() or win.record.isEnabled())
+
+    def test_real_tasks_default_to_recording_without_monitor_and_allow_opt_out(self):
+        win = self.window
+        win.subject.setText("TEST")
+        for task in (0, 1):
+            win.task.setCurrentIndex(task)
+            win.mode.setCurrentIndex(1)
+            self.assertFalse(win.view.isChecked() or win.signal.isChecked())
+            self.assertTrue(win.record.isChecked() and win.record.isEnabled())
+            for enabled in (True, False):
+                if not enabled:
+                    win.record.setChecked(False)
+                with patch("workbench.confirm", return_value=True) as confirm, patch.object(win, "launch") as launch:
+                    win.run_task()
+                self.assertIn("呼吸采集开启" if enabled else "呼吸采集关闭", confirm.call_args.args[-1])
+                args = launch.call_args.args[0]
+                self.assertEqual("--record-respiration" in args, enabled)
+                self.assertEqual("--no-record-respiration" in args, not enabled)
+                self.assertFalse({"--view", "--signal"}.intersection(args))
+            win.mode.setCurrentIndex(0)
+
+    def test_indicator_follows_only_this_batch_even_with_split_utf8_path(self):
+        win = self.window
+        folder = self.config.parent
+        metadata = folder / "respiration" / "respiration.json"
+        metadata.parent.mkdir()
+        metadata.write_text('{"state":"running","valid_samples":1212}', encoding="utf-8")
+        data = (RESPIRATION_FOLDER_PREFIX + str(folder) + "\n").encode("utf-8")
+        split = data.index("试".encode("utf-8")) + 1
+        with patch.object(C.QProcess, "start"):
+            win.launch(["dimensions", "--execute", "--record-respiration"], experiment=True)
+            indicator = win.respiration_indicator
+            with patch.object(win.process, "readAllStandardOutput", side_effect=[
+                    b"starting\n" + data[:split], data[split:], f"数据目录：{folder}\n".encode("utf-8")]):
+                win.read_output()
+                self.assertIsNone(indicator.folder)
+                win.read_output()
+                self.assertTrue(indicator.timer.isActive())
+                self.assertEqual(win.status.text(), "呼吸 采集中 · 1,212 点")
+                metadata.write_text('{"state":"stopped","valid_samples":1234}', encoding="utf-8")
+                win.finished(0)
+            self.assertFalse(indicator.timer.isActive())
+            self.assertIsNone(win.respiration_indicator)
+            self.assertIn("本批呼吸有效采样点 1,234", win.status.text())
+            self.assertIn(str(folder), win.status.text())
+            for flags in (["--execute", "--no-record-respiration"], ["--simulate", "--signal"]):
+                win.launch(["dimensions", *flags], experiment=True)
+                self.assertIsNone(win.respiration_indicator)
+                with patch.object(win.process, "readAllStandardOutput", return_value=b""):
+                    win.finished(0)
+                self.assertNotIn("1,234", win.status.text())
 
     def test_switching_on_single_display_monitor_is_windowed_and_never_reads_serial_in_demo(self):
         win = self.window

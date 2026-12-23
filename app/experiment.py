@@ -18,7 +18,7 @@ from odor_page import OdorRatingsPage
 from settings import show_settings
 from scale_widgets import DiscreteScale
 from storage import atomic_write_text, move_exclusive
-from telemetry import Timeline, start_observer
+from telemetry import RESPIRATION_FOLDER_PREFIX, Timeline, start_observer
 from profiles import DEFAULT_CONFIG, ROOT, material_table, connection_summary, valid_profile_id
 from protocol import (IRRITATION_QUESTION, MEMORY_KINDS, MEMORY_QUESTIONS,
                       ODOR_QUESTIONS, load_protocol, provisional_group, trial_order, unmapped_channels)
@@ -495,8 +495,12 @@ def main(mode, argv=None):
                                help="跳过练习，默认只在首批安排练习")
     parser.set_defaults(practice=None)
     parser.add_argument("--plan", action="store_true", help="只打印时序，无需安装 PsychoPy")
-    parser.add_argument("--record-respiration", action="store_true",
-                        help="从现有设备串口只读记录原始呼吸数据，默认关闭")
+    recording = parser.add_mutually_exclusive_group()
+    recording.add_argument("--record-respiration", action="store_true",
+                           help="从现有串口同步采集呼吸信号，真实实验默认开启")
+    recording.add_argument("--no-record-respiration", dest="record_respiration", action="store_false",
+                           help="本批不采集呼吸信号，真实控制时须同时关闭波形监看")
+    parser.set_defaults(record_respiration=None)
     parser.add_argument("--participant")
     parser.add_argument("--view", action="store_true", help="在主试屏显示被试画面与操作")
     parser.add_argument("--signal", action="store_true", help="主试屏显示带阶段标记的呼吸波形，演示时用模拟信号")
@@ -536,7 +540,7 @@ def main(mode, argv=None):
         missing = unmapped_channels(cfg, odors)
         if missing:
             print("仅支持演示，缺少真实指令的通道：" + "、".join(f"CH{ch}" for ch in missing))
-        if args.record_respiration:
+        if args.record_respiration or (args.record_respiration is None and cfg["execute_hardware"]):
             print("呼吸采集已选择：真实运行时共享现有串口，保留原始三列；通道映射与单位待核实。此计划不连接设备。")
         if cfg["clean_air_channel"] is not None:
             print(f'清洁空气 CH{cfg["clean_air_channel"]}：启动、评分及休息持续开启；'
@@ -565,6 +569,10 @@ def main(mode, argv=None):
         cfg, odors, participant, room = setup
     else:
         cfg, odors = load_protocol(args.config, override, confirmations, profile_id=args.profile)
+    # The standalone settings dialog can change the mode. Resolve the default
+    # only once the final hardware choice is known.
+    if args.record_respiration is None:
+        args.record_respiration = cfg["execute_hardware"]
     if args.record_respiration and not cfg["execute_hardware"]:
         parser.error("--record-respiration 需要真实硬件模式，请使用 --execute 或在参数窗口选择真实控制。")
     if args.signal and cfg["execute_hardware"] and not args.record_respiration:
@@ -623,6 +631,7 @@ def main(mode, argv=None):
                               channel_mapping="unknown", units="unknown",
                               controller_writes_may_occur=True))
             session.respiration.start()
+            print(RESPIRATION_FOLDER_PREFIX + str(session.folder.resolve()), flush=True)
             # Keep the original initialization and CH12 timestamps. They
             # have already been published once to the session timeline.
             valve.marker_sink = session.respiration.record_marker
@@ -852,6 +861,9 @@ def main(mode, argv=None):
                 except Exception as exc:
                     print(f"启动诊断转存失败，保留本次原目录。{exc}", file=sys.stderr, flush=True)
         finally:
+            samples = session.info.get("respiration", {}).get("valid_samples")
+            if samples is not None:
+                print(f"本批呼吸有效采样点：{samples}", flush=True)
             if session.info.get("valve_marker_errors"):
                 print("阀门标记记录异常，请核对呼吸数据与指令日志。", flush=True)
             if archived:

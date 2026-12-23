@@ -123,9 +123,15 @@ class SubjectWindow(Monitor):
         text(p, 49, 0, min(right-52, 160), 47, progress, INK, 15, True)
         status, shade = source.status()
         if right > 335:
-            space = min(280, max(120, right//3))
-            dot(p, right-space, 24, shade)
-            text(p, right-space+10, 0, space-16, 47, status, shade, 13, True)
+            # In the combined dashboard the scope already shows the count.
+            recording, color = source.recording
+            show_recording = recording and self.isWindow()
+            space = min(280, max(192 if show_recording else 120, right//3))
+            height = 25 if show_recording else 47
+            dot(p, right-space, height//2+1, shade)
+            text(p, right-space+10, 0, space-16, height, status, shade, 13, True)
+            if show_recording:
+                text(p, right-space+10, 23, space-16, 20, "呼吸" + recording, color, 12, True)
             if right-space > 295:
                 badge(p, C.QRect(210, 12, min(right-space-224, 175), 24),
                       phase.get("label", "等待阶段记录"), phase_tone(key))

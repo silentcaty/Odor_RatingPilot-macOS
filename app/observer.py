@@ -16,6 +16,7 @@ from respiration_viewer import CsvTail
 from dashboard import Dashboard, SubjectWindow, input_label
 from monitor_ui import ui_family, INK, MUTED, BLUE, TEAL, RED, AMBER
 from scope import SignalWindow
+from telemetry import RespirationProgress
 
 END_STATES = {"completed": "实验结束", "aborted": "实验中止", "error": "实验出错"}
 
@@ -41,8 +42,11 @@ def parse_event(row):
 
 class SessionFeed:
     """Poll append-only CSVs and snapshots. Never hold a snapshot open between ticks."""
+    recording = ("", MUTED)
+
     def __init__(self, folder, snapshot=False):
         self.folder = Path(folder)
+        self.progress = RespirationProgress()
         self.events = CsvTail(max_rows=4096, row_parser=parse_event)
         self.events.bind(self.folder / "events.csv")
         self.samples = CsvTail(max_rows=180000, read_chars=-1 if snapshot else 1024 * 1024)
@@ -84,6 +88,12 @@ class SessionFeed:
                 pass
             except (OSError, ValueError, KeyError, TypeError):
                 self.warning = "正在重读 " + name
+        # Read the full run's count even with no waveform or a frozen scope.
+        if self.live and not self.synthetic:
+            label, level = self.progress.poll(self.folder)
+            self.recording = label, {"ok": TEAL, "wait": AMBER, "error": RED}.get(level, MUTED)
+        else:
+            self.recording = "", MUTED
         for stream in (self.events, self.samples):
             if stream is self.samples and (not signal or self.synthetic):
                 continue
@@ -131,6 +141,8 @@ class SessionFeed:
         if self.synthetic:
             return "模拟呼吸 · 无真实采集", AMBER
         if not self.samples.rows:
+            if self.recording[0]:
+                return "暂无波形 · 仅事件时间线", MUTED
             message = "等待呼吸数据" if self.samples.handle else "未采集呼吸"
             return message + " · 仅事件时间线", MUTED
         if self.live.get("status") == "running" and self.current - self.samples.rows[-1][0] > 2:

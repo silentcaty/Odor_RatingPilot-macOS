@@ -1,5 +1,7 @@
 """Two complete example batches using an in-memory wire and virtual clock."""
 import csv
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import shutil
@@ -63,7 +65,11 @@ class BatchWorkflowTests(unittest.TestCase):
         ui = FakeUI()
         ui.refresh_hz = 60
         ui.close = lambda: None
+        output_log = io.StringIO()
         def page(*a, **kw):
+            if kw["capture"] == "instructions":
+                self.assertIn(experiment.RESPIRATION_FOLDER_PREFIX + str(output.resolve()),
+                              output_log.getvalue().splitlines())
             # The page appears on the next simulated display refresh.
             ui.timeline.phase(kw["capture"], ui.fixation(kw["capture"]))
         ui.page = page
@@ -86,14 +92,17 @@ class BatchWorkflowTests(unittest.TestCase):
         serial = types.SimpleNamespace(Serial=Mock(return_value=wire))
         with patch.dict(sys.modules, {"serial":serial, "psychopy":types.SimpleNamespace(__version__="offline")}), \
                 patch("respiration.RespirationRecorder", side_effect=capture), \
-                patch.object(experiment, "PsychoPyUI", return_value=ui):
+                patch.object(experiment, "PsychoPyUI", return_value=ui), redirect_stdout(output_log):
+            # Real execution with neither a monitor nor a recording flag still captures respiration.
             experiment.main("dimensions", ["--config", str(config), "--batch", batch, "--execute",
                             "--confirm-mapping", "--confirm-delay", "--participant", "FAKE",
-                            "--record-respiration", "--output", str(output)])
+                            "--output", str(output)])
         serial.Serial.assert_called_once()
         wire.close.assert_called_once()
         session = json.loads((output/"session.json").read_text(encoding="utf-8"))
         self.assertEqual(session["status"], "completed")
+        self.assertEqual(session["respiration"]["valid_samples"], len(numbers))
+        self.assertIn(f"本批呼吸有效采样点：{len(numbers)}", output_log.getvalue().splitlines())
         self.assertEqual(session["annotated_samples"], len(numbers))
         self.assertEqual([t["material_number"] for t in session["trials"]], numbers)
         self.assertEqual(len(session["responses"]), 4*len(numbers))

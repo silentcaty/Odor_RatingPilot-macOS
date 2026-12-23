@@ -451,8 +451,14 @@ class SignalWindow(Monitor):
             left = 124
         else:
             left = 45
+        recording, color = getattr(self.source, "recording", ("", MUTED))
         if self.source.synthetic:
             badge(p, C.QRect(left, (self.bar-22)//2, 92, 22), "模拟 · 未采集", RATING)
+        elif recording:
+            width = min(195, w-267-left-(52 if w > 675 else 0))
+            reading(p, left, 0, width, self.bar//2+2, recording, color, 13, True, C.Qt.AlignmentFlag.AlignLeft)
+            reading(p, left, self.bar//2, width, self.bar//2-1, label,
+                    RED if tone == RED else MUTED, 11, False, C.Qt.AlignmentFlag.AlignLeft)
         elif tone == RED:
             text(p, left, 0, w-267-left, self.bar, label, RED, 12, True)
         else:

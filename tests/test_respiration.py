@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from respiration import MAX_LINE_BYTES, RespirationRecorder
+from telemetry import RespirationProgress
 
 
 class FakeDevice:
@@ -55,6 +56,56 @@ def wait_for(predicate, timeout=1.5):
         if time.perf_counter() >= deadline:
             raise AssertionError('Timed out waiting for recorder')
         time.sleep(.005)
+
+
+class RespirationProgressTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.file = self.folder / "respiration" / "respiration.json"
+        self.progress = RespirationProgress()
+
+    def snapshot(self, count, state="running", **extra):
+        self.file.write_text(json.dumps(dict(state=state, valid_samples=count, **extra)), encoding="utf-8")
+        return self.progress.poll(self.folder)
+
+    def test_live_count_only_includes_complete_finite_triples(self):
+        device = FakeDevice([b"1,2,3\n4,5\nNaN,0,1\r\n6,7,8\n9,1"])
+        recorder = RespirationRecorder(device, self.file.parent).start()
+        self.addCleanup(recorder.stop)
+        wait_for(lambda: self.progress.poll(self.folder) == ("采集中 · 2 点", "ok"))
+        device.append(b",2\n")
+        wait_for(lambda: self.progress.poll(self.folder) == ("采集中 · 3 点", "ok"))
+        self.assertEqual(recorder.stop()["invalid_lines"], 2)
+        self.assertEqual(self.progress.poll(self.folder), ("已停止 · 3 点", "ok"))
+
+    def test_wait_stall_resume_and_errors_are_distinct(self):
+        self.file.parent.mkdir()
+        with patch("telemetry.time.monotonic") as clock:
+            clock.return_value = 10
+            self.assertEqual(self.snapshot(0, "waiting_for_data"), ("等待信号 · 0 点", "wait"))
+            clock.return_value = 12
+            self.assertEqual(self.snapshot(0, invalid_lines=8), ("无有效信号 · 0 点", "error"))
+            self.assertEqual(self.snapshot(190000), ("采集中 · 190,000 点", "ok"))
+            clock.return_value = 14
+            self.assertEqual(self.snapshot(190000), ("信号中断 · 190,000 点", "error"))
+            self.assertEqual(self.snapshot(190002), ("采集中 · 190,002 点", "ok"))
+            self.assertEqual(self.snapshot(190002, "error", error="read"), ("采集异常 · 190,002 点", "error"))
+            self.assertEqual(self.snapshot(0, "stopped"), ("无有效信号 · 0 点", "error"))
+
+    def test_partial_metadata_does_not_reset_count(self):
+        self.assertEqual(self.progress.poll(self.folder), ("", "idle"))
+        self.file.parent.mkdir()
+        with patch("telemetry.time.monotonic") as clock:
+            clock.return_value = 0
+            previous = self.snapshot(1234)
+            self.file.write_text('{"state":', encoding="utf-8")
+            clock.return_value = 0.5
+            self.assertEqual(self.progress.poll(self.folder), previous)
+            clock.return_value = 2.5
+            self.assertEqual(self.snapshot(-1), ("状态未更新 · 1,234 点", "error"))
+            self.assertEqual(self.snapshot(1300), ("采集中 · 1,300 点", "ok"))
 
 
 class RespirationTests(unittest.TestCase):

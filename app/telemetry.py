@@ -5,7 +5,47 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+
+RESPIRATION_FOLDER_PREFIX = "呼吸采集目录："
+
+
+class RespirationProgress:
+    """Read the recorder's cumulative count, independent of the plotted time window."""
+    def __init__(self):
+        self.count = None
+        self.changed_at = self.read_at = None
+        self.display = ("", "idle")
+
+    def poll(self, folder):
+        now = time.monotonic()
+        try:
+            path = Path(folder) / "respiration" / "respiration.json"
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            count, state = data["valid_samples"], data["state"]
+            if type(count) is not int or count < 0 or not isinstance(state, str):
+                raise ValueError("Invalid recorder status")
+        except (OSError, ValueError, KeyError, TypeError):
+            # The writer updates this small file in place. Ignore a partial read.
+            if self.read_at is not None and now - self.read_at >= 2:
+                return f"状态未更新 · {self.count:,} 点", "error"
+            return self.display
+
+        self.read_at = now
+        if self.count != count:
+            self.count, self.changed_at = count, now
+        if data.get("error") or state not in ("running", "waiting_for_data", "stopped"):
+            label, level = "采集异常", "error"
+        elif state == "stopped":
+            label, level = ("已停止", "ok") if count else ("无有效信号", "error")
+        elif now - self.changed_at >= 2:
+            label, level = ("信号中断" if count else "无有效信号"), "error"
+        else:
+            label, level = ("采集中", "ok") if count else ("等待信号", "wait")
+        self.display = f"{label} · {count:,} 点", level
+        return self.display
+
 
 PHASES = dict(instructions="任务说明与适应", memory_instructions="记忆筛选说明",
               rating_guide="四维评分说明", practice_intro="练习 · 评分预览",

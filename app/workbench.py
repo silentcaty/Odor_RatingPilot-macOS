@@ -16,6 +16,7 @@ from profiles import CHANNELS, DEFAULT_CONFIG, ROOT, connection_summary, layout 
 from protocol import load_protocol, number, trial_order, unmapped_channels
 from record_browser import RecordBrowser
 from settings import NUMERIC_FIELDS, write_defaults
+from telemetry import RESPIRATION_FOLDER_PREFIX, RespirationProgress
 from theme import STYLE, CheckBox, CountBox, icon, label, separator, setup_theme
 
 
@@ -38,6 +39,81 @@ class StatusLine(W.QLabel):
     def setText(self, text):
         super().setText(text)
         self.setVisible(bool(text))
+
+
+class RespirationIndicator(C.QObject):
+    """A session-scoped status item: no window or focus change on the participant display."""
+    def __init__(self, console):
+        super().__init__(console)
+        self.console = console
+        self.progress = RespirationProgress()
+        self.folder = None
+        self.pending = ""
+        self.bar = self.item = None
+        self.timer = C.QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        if W.QApplication.platformName() == "cocoa":
+            try:
+                import AppKit
+                self.bar = AppKit.NSStatusBar.systemStatusBar()
+                self.item = self.bar.statusItemWithLength_(AppKit.NSVariableStatusItemLength)
+                self.item.button().setToolTip_("本批呼吸采集状态和累计有效采样点数")
+            except Exception as exc:
+                self.remove_item()
+                console.log.appendPlainText(f"菜单栏提示不可用，呼吸采集设置不变。{exc}")
+        self.show_text("准备采集")
+
+    def remove_item(self):
+        if self.item is not None:
+            try:
+                self.bar.removeStatusItem_(self.item)
+            except Exception as exc:
+                self.console.log.appendPlainText(f"移除菜单栏提示失败。{exc}")
+            self.item = None
+
+    @staticmethod
+    def terminal(text):
+        try:
+            if sys.stdout and sys.stdout.isatty():
+                print(text, end="", flush=True)
+        except (OSError, ValueError):
+            pass  # Closing the launch terminal must not affect the experiment.
+
+    def read_output(self, chunk):
+        if self.folder is not None:
+            return
+        # QProcess may split the UTF-8 path across several readyRead callbacks.
+        *lines, self.pending = (self.pending + chunk).split("\n")
+        for line in lines:
+            if line.startswith(RESPIRATION_FOLDER_PREFIX):
+                self.folder = Path(line[len(RESPIRATION_FOLDER_PREFIX):].rstrip("\r"))
+                self.refresh()
+                self.timer.start(500)
+                break
+
+    def show_text(self, text):
+        message = "呼吸 " + text
+        self.console.status.setText(message)
+        if self.item is not None:
+            try:
+                self.item.button().setTitle_(message)
+            except Exception as exc:
+                self.remove_item()
+                self.console.log.appendPlainText(f"菜单栏提示不可用，呼吸采集设置不变。{exc}")
+        self.terminal("\r" + message.ljust(36))
+
+    def refresh(self):
+        text, _ = self.progress.poll(self.folder)
+        self.show_text(text or "等待状态")
+
+    def finish(self):
+        self.timer.stop()
+        if self.folder is not None:
+            self.refresh()
+        self.remove_item()
+        self.terminal("\n")
+        self.deleteLater()
+        return self.progress.count
 
 
 def card():
@@ -175,6 +251,7 @@ class Workbench(W.QMainWindow):
         footer.setStretch(0, 1)
         content.addLayout(footer)
         self.process = None
+        self.respiration_indicator = None
         self.running_batch = False
         self.editor.changed.connect(self.profile_changed)
         self.tabs.currentChanged.connect(self.refresh)
@@ -552,11 +629,11 @@ class Workbench(W.QMainWindow):
         self.record.setVisible(real)
         self.run_notice.setText("本次将控制仪器" if real else "演示模式不会连接仪器")
         if real:
-            # Opting into an illustrative trace must never opt into sensor recording.
+            # Showing a demo trace never opts the operator into a real monitor.
             self.signal.setChecked(False)
-        for field in (self.record, self.hardware_checked):
-            field.setChecked(False)
-            field.setEnabled(real)
+        self.record.setChecked(real)
+        self.hardware_checked.setChecked(False)
+        self.hardware_checked.setEnabled(real)
         if real:
             self.fullscreen.setChecked(True)
         self.monitor_changed()
@@ -582,6 +659,8 @@ class Workbench(W.QMainWindow):
             hint = ("单屏监看使用窗口模式。" if same else
                     "双屏同时监看时，画面与波形上下分区，铺满主试屏。")
             hint += "监看波形会自动开启采集，关闭监看不影响记录。" if real else "演示波形为模拟信号。"
+        if real:
+            hint += "采集时，Mac 菜单栏显示呼吸状态和有效采样点数。"
         self.monitor_hint.setText(hint)
         self.describe_settings()
 
@@ -708,8 +787,7 @@ class Workbench(W.QMainWindow):
                     self.clear_hardware_check()
                     raise
                 args += ["--execute", "--confirm-mapping", "--confirm-delay"]
-                if self.record.isChecked():
-                    args.append("--record-respiration")
+                args.append("--record-respiration" if self.record.isChecked() else "--no-record-respiration")
             else:
                 args.append("--simulate")
             write_defaults(self.config, cfg)
@@ -779,6 +857,8 @@ class Workbench(W.QMainWindow):
         W.QApplication.instance().installEventFilter(self)
         self.status.setText("任务运行中，请等待结束。")
         if experiment:
+            if "--execute" in args and "--record-respiration" in args:
+                self.respiration_indicator = RespirationIndicator(self)
             self.hide()
         process.start(sys.executable, ["-X", "utf8", "-u", "-B", str(ROOT / "run.py"), *args])
 
@@ -794,9 +874,12 @@ class Workbench(W.QMainWindow):
     def read_output(self):
         data = bytes(self.process.readAllStandardOutput())
         if data:
+            chunk = self.decoder.decode(data)
             self.log.moveCursor(G.QTextCursor.MoveOperation.End)
-            self.log.insertPlainText(self.decoder.decode(data))
+            self.log.insertPlainText(chunk)
             self.log.ensureCursorVisible()
+            if self.respiration_indicator is not None:
+                self.respiration_indicator.read_output(chunk)
 
     def process_error(self, error):
         if error == C.QProcess.ProcessError.FailedToStart:
@@ -806,6 +889,10 @@ class Workbench(W.QMainWindow):
     def finished(self, code):
         W.QApplication.instance().removeEventFilter(self)
         self.read_output()
+        samples = None
+        if self.respiration_indicator is not None:
+            samples = self.respiration_indicator.finish()
+            self.respiration_indicator = None
         self.stop.hide()
         if self.stop_folder:
             self.stop_folder.cleanup()
@@ -844,6 +931,8 @@ class Workbench(W.QMainWindow):
                 self.status.setText(result)
             if "数据目录：" in log:
                 self.status.setText("数据目录：" + log.rsplit("数据目录：", 1)[1].splitlines()[0])
+            if samples is not None:
+                self.status.setText(f"本批呼吸有效采样点 {samples:,}    " + self.status.text())
             if warnings:
                 W.QMessageBox.warning(self, "请核对本次运行", "\n".join(warnings + [self.status.text()]))
             if self.running_batch and "本批已完成并退出控制。" in log:

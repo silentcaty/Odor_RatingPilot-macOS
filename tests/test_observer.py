@@ -132,7 +132,10 @@ class ObserverTests(unittest.TestCase):
 
     def test_synthetic_signal_labeled_and_never_written_to_session(self):
         self.session(synthetic=True)
-        self.feed.poll()
+        with patch.object(self.feed.progress, "poll") as progress:
+            self.feed.poll()
+            progress.assert_not_called()
+        self.assertFalse(self.feed.recording[0])
         self.assertIn("模拟", self.feed.signal_title()[0])
         rows = list(self.feed.signal_rows(0, 9, 400))
         self.assertTrue(rows)
@@ -140,6 +143,53 @@ class ObserverTests(unittest.TestCase):
         self.assertIsNone(self.feed.samples.handle)
         self.render(["subject", "signal"], ["--view", "--signal"])
         self.assertFalse((self.folder / "respiration").exists())
+
+    def test_live_recording_count_in_subject_view_and_frozen_scope(self):
+        import dashboard
+        import scope
+        self.session()
+        folder = self.folder / "respiration"
+        folder.mkdir()
+        status = folder / "respiration.json"
+        status.write_text('{"state":"running","valid_samples":234567}', encoding="utf-8")
+        self.feed.poll(signal=False)
+        self.assertIsNone(self.feed.samples.handle)
+        self.assertEqual(self.feed.recording, ("采集中 · 234,567 点", observer.TEAL))
+        subject = observer.SubjectWindow(self.feed)
+        self.addCleanup(subject.deleteLater)
+        with patch.object(dashboard, "text", wraps=dashboard.text) as draw:
+            subject.grab()
+            self.assertIn("呼吸采集中 · 234,567 点", [call.args[5] for call in draw.call_args_list])
+
+        signal = observer.SignalWindow(self.feed)
+        self.addCleanup(signal.deleteLater)
+        signal.pause.click()
+        frozen = signal.frozen
+        self.assertIsNotNone(frozen)
+        status.write_text('{"state":"stopped","valid_samples":234590}', encoding="utf-8")
+        self.feed.poll(view=False)
+        with patch.object(scope, "text", wraps=scope.text) as draw:
+            signal.grab()
+            self.assertIn("已停止 · 234,590 点", [call.args[5] for call in draw.call_args_list])
+        self.assertIs(signal.frozen, frozen)
+
+    def test_combined_dashboard_shows_no_samples_warning_once(self):
+        import dashboard
+        import scope
+        self.session()
+        folder = self.folder / "respiration"
+        folder.mkdir()
+        (folder / "respiration.json").write_text('{"state":"stopped","valid_samples":0}', encoding="utf-8")
+        self.feed.poll()
+        self.assertEqual(self.feed.recording, ("无有效信号 · 0 点", observer.RED))
+        self.assertIn("仅事件时间线", self.feed.signal_title()[0])
+        panel = observer.Dashboard(observer.SubjectWindow(self.feed), observer.SignalWindow(self.feed))
+        self.addCleanup(panel.deleteLater)
+        with patch.object(dashboard, "text", wraps=dashboard.text) as subject, \
+                patch.object(scope, "text", wraps=scope.text) as signal:
+            panel.grab()
+            self.assertFalse(any("无有效信号" in str(call.args[5]) for call in subject.call_args_list))
+            self.assertIn("无有效信号 · 0 点", [call.args[5] for call in signal.call_args_list])
 
     def test_actual_timeline_producer_writes_events_once_and_preserves_original_times(self):
         from telemetry import Timeline
