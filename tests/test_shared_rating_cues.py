@@ -36,5 +36,7 @@ class RatingCuesTest(unittest.TestCase):
         self.assertEqual(labels[::3], ["非常平静", "中性", "非常兴奋"])
         self.assertIn("好闻", _GUIDE["odor_pleasantness"][1])
         self.assertIn("既不平静也不兴奋", _GUIDE["odor_arousal"][2])
+        self.assertEqual(_GUIDE["odor_familiarity"][1], "气味有多熟悉？")
+        self.assertEqual(odor["odor_familiarity"][0], _GUIDE["odor_familiarity"][1])
         memory = {key: labels for key, _, labels in MEMORY_QUESTIONS}
         self.assertEqual(memory["memory_pleasantness"][::2], ["非常不愉快", "中性", "非常愉快"])
