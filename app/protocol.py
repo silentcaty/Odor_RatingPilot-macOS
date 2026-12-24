@@ -45,6 +45,9 @@ IRRITATION_QUESTION = ("odor_irritation", "这个气味带来的刺鼻、灼热�
                        ["完全没有", "很弱", "较弱", "中等", "较强", "很强", "极强"])
 
 
+DEFAULT_AIRFLOW = 3
+
+
 def number(value, name, minimum=0.0, strictly_positive=False):
     if isinstance(value, bool):
         raise ValueError(f"{name} 必须是数值。")
@@ -78,6 +81,9 @@ def load_protocol(config_path, execute_override=None, overrides=None, validate_h
         # Versioned runs always require a fresh operator decision to drive valves.
         cfg.update(execute_hardware=False, mapping_confirmed=False, delay_calibrated=False)
     cfg.update(overrides or {})
+    # Operator-entered metadata only. No valve, flow or timing commands.
+    cfg["airflow_l_min"] = number(cfg.get("airflow_l_min", DEFAULT_AIRFLOW), "气流量（L/min）",
+                                  strictly_positive=True)
     if profile:
         connected = layout(profile, cfg["batch"])
         air = next((r["channel"] for r in connected if r["role"] == "clean_air"), None)

@@ -5,7 +5,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 from participant import GENDERS, normalize_participant
-from protocol import load_protocol, number
+from protocol import DEFAULT_AIRFLOW, load_protocol, number
 from profiles import DEFAULT_CONFIG, connection_summary
 from storage import atomic_write_text
 
@@ -39,6 +39,7 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
     from psychopy import gui
     values = dict(cfg)
     name, age, gender = "", "", ""
+    airflow = f'{cfg.get("airflow_l_min", DEFAULT_AIRFLOW):g}'
     gender_prompt = "请选择"
     last_error = ""
     while True:
@@ -76,6 +77,7 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
             add("age", "年龄（周岁）", age, private=True)
             add("gender", "性别", gender or gender_prompt, choices=[gender_prompt, *GENDERS[1:]], private=True)
             add("room", "房间", room, choices=["1", "2"])
+            add("airflow_l_min", "气流量（L/min）", airflow, tip="仅记录，请在仪器上手动设置。")
         for key, label in NUMERIC_FIELDS:
             add(key, label, str(values[key]))
         add("delay_calibrated", "全局 delay 已完成鼻端实测", bool(values["delay_calibrated"]),
@@ -106,6 +108,7 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
         participant = str(raw.get("participant", participant or "")).strip()
         room = str(raw.get("room", room))
         if include_identity:
+            airflow = str(raw["airflow_l_min"]).strip()
             name, age = str(raw["name"]), str(raw["age"])
             gender = "" if raw["gender"] == gender_prompt else raw["gender"]
         try:
@@ -118,9 +121,12 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
                           fullscreen=bool(raw["fullscreen"]), mapping_confirmed=bool(raw["mapping_confirmed"]))
             if include_identity:
                 details = normalize_participant(participant, name, age, gender)
+            overrides = {key: values[key] for key in PERSISTED_FIELDS}
+            if include_identity:
+                overrides["airflow_l_min"] = airflow
             updated, odors = load_protocol(config_path,
                                            execute_override=forced_execute,
-                                           overrides={key: values[key] for key in PERSISTED_FIELDS},
+                                           overrides=overrides,
                                            profile_id=cfg.get("active_profile"),
                                            validate_hardware=for_execution)
             if raw["save_defaults"]:

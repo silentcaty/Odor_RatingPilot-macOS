@@ -35,13 +35,18 @@ class BatchWorkflowTests(unittest.TestCase):
                 with self.subTest(batch=batch):
                     self.check_batch(config, root/batch, batch, numbers)
 
-    def test_real_data_uses_material_id_not_name_task_or_program_version(self):
-        root = Path("data")
-        for key in ("original", "v20260102_123456_12345678", "demo20"):
+    def test_real_data_uses_readable_names_with_unique_material_ids(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)/"data"
+        for n, key in enumerate(("original", "v20260102_123456_12345678", "demo20"), 1):
             cfg = dict(execute_hardware=True, batch="II",
                        material_profile=dict(id=key, name="同名版本 / 复测"))
-            path = experiment.session_directory(root, "S01", "memory", cfg, "now")
-            self.assertEqual(path, root / key / "S01" / "now_memory_batchII")
+            path = experiment.session_directory(root, "S01", "memory", cfg, "20260103_120000")
+            suffix = f" ({n})" if n > 1 else ""
+            self.assertEqual(path, root / ("同名版本 _ 复测_2026-01-03" + suffix) / "S01" / "20260103_120000_memory_batchII")
+            later = experiment.session_directory(root, "S02", "dimensions", cfg, "20260104_080000")
+            self.assertEqual(later.parents[1], path.parents[1])
         cfg.pop("material_profile")
         self.assertEqual(experiment.session_directory(root, "S01", "memory", cfg, "now"),
                          root / "unversioned" / "S01" / "now_memory_batchII")
@@ -100,6 +105,10 @@ class BatchWorkflowTests(unittest.TestCase):
         serial.Serial.assert_called_once()
         wire.close.assert_called_once()
         session = json.loads((output/"session.json").read_text(encoding="utf-8"))
+        self.assertEqual(session["airflow_l_min"], 3)
+        self.assertTrue(all(t["airflow_l_min"] == 3 for t in session["trials"]))
+        with (output/"trials.csv").open(encoding="utf-8-sig") as stream:
+            self.assertEqual({float(r["airflow_l_min"]) for r in csv.DictReader(stream)}, {3})
         self.assertEqual(session["status"], "completed")
         self.assertEqual(session["respiration"]["valid_samples"], len(numbers))
         self.assertIn(f"本批呼吸有效采样点：{len(numbers)}", output_log.getvalue().splitlines())

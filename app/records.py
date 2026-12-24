@@ -3,17 +3,31 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
 import re
+import stat
+import sys
 
 from profiles import valid_profile_id
+from storage import atomic_write_text
 
 
 STATES = {"completed": "已完成", "started": "未完成", "error": "出错", "aborted": "已中止"}
 TASKS = {"dimensions": "四维评分", "memory": "评分与记忆"}
 LEGACY = "未记录版本"
+VERSION_MARKER = ".odor-version"
+FLOW_NOTE = "airflow.sync.json"
+
+
+def valid_flow(value):
+    return type(value) in (int, float) and 0 < value <= sys.float_info.max
+
+
+def flow_label(value):
+    return f"{value:g} L/min" if value is not None else "未记录"
 
 
 @dataclass
@@ -31,6 +45,7 @@ class Record:
     original_batch: str = ""
     simulated: bool = False
     origin: str = ""
+    airflow_l_min: float = None
 
     @property
     def subject(self):
@@ -90,7 +105,9 @@ def _fallback(folder):
                                         concentration=r.get("浓度"), unit=r.get("单位"))
                                    for r in rows if r.get("用途") == "评分气味"])
     rows = _rows(folder / "trials.csv")
+    flow = _one(*(r.get("airflow_l_min") for r in rows))
     return dict(participant=_one(*(r.get("participant") for r in rows)),
+                airflow_l_min=float(flow) if flow else None,
                 mode=_one(*(r.get("mode") for r in rows)), trials=rows)
 
 
@@ -176,21 +193,42 @@ def read_record(folder):
         origin = data.get("sync_origin", "")
         if origin and not re.fullmatch(r"[a-f0-9]{32}", origin):
             raise ValueError("来源编号损坏")
-        return Record(folder, _one(data.get("participant")) or folder.parent.name,
+        record = Record(folder, _one(data.get("participant")) or folder.parent.name,
                       _one(data.get("started_at")), batch, TASKS.get(data.get("mode"), ""),
                       STATES.get(data.get("status"), "待核对"), version_id, name,
                       tuple((f"CH{n}", *materials[n]) for n in sorted(materials)), notice,
                       original_batch=original_batch,
                       simulated=data.get("executed") is False or data.get("synthetic_responses") is True,
                       origin=origin or "")
+        flow = data.get("airflow_l_min", cfg.get("airflow_l_min"))
+        # A privately synced supplement never changes an existing session snapshot.
+        supplement = folder / FLOW_NOTE
+        if flow is None and supplement.is_file() and not _linked(supplement):
+            try:
+                with supplement.open("rb") as stream:
+                    note = json.loads(stream.read(512))
+                if isinstance(note, dict) and note.get("run_key") == record.run_key:
+                    flow = note.get("airflow_l_min")
+            except (ValueError, OSError):
+                pass
+        if valid_flow(flow):
+            record.airflow_l_min = flow
+        elif flow is not None:
+            record.notice = " · ".join(filter(None, (record.notice, "气流量无效，请核对")))
+        return record
     except (OSError, ValueError, TypeError, AttributeError, csv.Error, OverflowError):
         return Record(folder, folder.parent.name, notice="记录缺失、损坏或字段冲突，请打开文件夹核对")
+
+
+def _linked(path):
+    return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0)
+                                     & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _directories(parent):
     if parent.is_dir():
         for child in parent.iterdir():
-            if child.is_dir() and not child.is_symlink():
+            if child.is_dir() and not _linked(child):
                 yield child
 
 
@@ -202,8 +240,57 @@ def _runs(directory):
                 yield folder
 
 
+def _marked_version(path):
+    marker = path / VERSION_MARKER
+    if marker.is_file() and not _linked(marker):
+        with marker.open("rb") as stream:
+            key = stream.read(82).decode("ascii", errors="replace").strip()
+        if valid_profile_id(key):
+            return key
+    return ""
+
+
+def version_directory(root, key, name, saved_at, started):
+    """One readable directory per immutable ID, even on another day or after import."""
+    if not valid_profile_id(key) or re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", key, re.I):
+        raise ValueError("不能将材料版本 ID 用作数据文件夹名。")
+    root = Path(root)
+    for stamp in (saved_at, started):
+        try:
+            day = date.fromisoformat(str(stamp)[:10]).isoformat()
+            break
+        except ValueError:
+            pass
+    else:
+        return root / key  # Undated legacy import.
+    title = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", str(name or key)).strip(" .")[:48].rstrip(" .") or key
+    if re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", title, re.I):
+        title = "_" + title
+    root.mkdir(parents=True, exist_ok=True)
+    for child in _directories(root):
+        if (not child.name.startswith(".") and child.name not in ("真实实验", "演示", "自动界面检查")
+                and _marked_version(child) == key):
+            return child
+    for n in range(1, 1001):
+        folder = root / (f"{title}_{day}" + (f" ({n})" if n > 1 else ""))
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            if folder.is_dir() and not _linked(folder) and _marked_version(folder) == key:
+                return folder
+            continue
+        atomic_write_text(folder / VERSION_MARKER, key + "\n", create_only=True)
+        return folder
+    raise ValueError("同名材料目录过多，请核对数据目录。")
+
+
+def matches_version(path, key):
+    return path.name == "真实实验" or (_marked_version(path) or path.name) == key
+
+
 def is_version_directory(path):
-    return valid_profile_id(path.name) and not path.is_symlink() and any(_runs(path))
+    return (path.name not in ("演示", "自动界面检查") and path.is_dir() and not _linked(path)
+            and (valid_profile_id(path.name) or bool(_marked_version(path))) and any(_runs(path)))
 
 
 def real_directories(root):
@@ -243,7 +330,7 @@ def scan_real(root):
                         origin = ""
                     if re.fullmatch(r"[a-f0-9]{32}", origin):
                         record.origin = origin
-            if record.version_id and directory.name not in ("真实实验", record.version_id):
+            if record.version_id and not matches_version(directory, record.version_id):
                 mismatch = f"目录 {directory.name} 与记录中的版本 ID 不一致"
                 record.notice = " · ".join(filter(None, (record.notice, mismatch)))
             records.append(record)
@@ -255,12 +342,13 @@ def export_index(path, records):
     with Path(path).open("x", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
         writer.writerow(["类别", "文件夹编号", "记录内编号", "开始时间", "材料版本", "版本 ID", "批次",
-                         "任务", "状态", "提示", "本批记录的气味材料", "本次文件夹"])
+                         "任务", "状态", "提示", "本批记录的气味材料", "本次文件夹", "气流量 (L/min)"])
         for r in records:
             materials = " / ".join(f"{ch} {code} {label} {conc}{unit}".strip()
                                    for ch, _, code, label, conc, unit in r.materials)
             category = "演示" if r.folder.parents[1].name == "演示" else "真实实验"
             values = (category, r.folder_id, r.participant, r.date, r.version,
-                      r.version_id, r.batch, r.task, r.state, r.notice, materials, str(r.folder))
+                      r.version_id, r.batch, r.task, r.state, r.notice, materials, str(r.folder),
+                      str(r.airflow_l_min) if r.airflow_l_min is not None else "")
             writer.writerow(["'" + v if v.lstrip().startswith(("=", "+", "-", "@")) else v
                              for v in values])

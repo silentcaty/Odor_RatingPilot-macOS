@@ -20,13 +20,14 @@ from settings import show_settings
 from scale_widgets import DiscreteScale
 from storage import atomic_write_text, move_exclusive
 from telemetry import RESPIRATION_FOLDER_PREFIX, Timeline, start_observer
-from profiles import DEFAULT_CONFIG, ROOT, material_table, connection_summary, valid_profile_id
-from protocol import (IRRITATION_QUESTION, MEMORY_KINDS, MEMORY_QUESTIONS,
+from profiles import DEFAULT_CONFIG, ROOT, material_table, connection_summary
+from records import version_directory
+from protocol import (DEFAULT_AIRFLOW, IRRITATION_QUESTION, MEMORY_KINDS, MEMORY_QUESTIONS,
                       ODOR_QUESTIONS, load_protocol, provisional_group, trial_order, unmapped_channels)
 
 
 def session_directory(data, participant, mode, cfg, stamp, *, smoke_test=False):
-    """Group real runs by the immutable material ID, independent of its display name."""
+    """Group real runs by ID, displaying the material name and date in Explorer."""
     if smoke_test:
         group = "自动界面检查"
     elif not cfg["execute_hardware"]:
@@ -34,9 +35,11 @@ def session_directory(data, participant, mode, cfg, stamp, *, smoke_test=False):
     else:
         # Legacy command-line CSV protocols do not have a material profile.
         profile = cfg.get("material_profile")
-        group = profile["id"] if profile is not None else "unversioned"
-        if not valid_profile_id(group) or re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", group, re.I):
-            raise ValueError("不能将材料版本 ID 用作数据文件夹名。")
+        group = "unversioned"
+        if profile is not None:
+            day = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}"
+            group = version_directory(data, profile["id"], profile.get("name"),
+                                      profile.get("saved_at"), day).name
     safe_id = re.sub(r"[^\w.-]+", "_", participant).strip(".") or "participant"
     if re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", safe_id, re.I):
         safe_id = "_" + safe_id
@@ -67,6 +70,8 @@ class Session:
                          question_specs=dict(odor=ODOR_QUESTIONS, memory=MEMORY_QUESTIONS,
                                              memory_kinds=MEMORY_KINDS, irritation=IRRITATION_QUESTION),
                          status="started", started_at=datetime.now().astimezone().isoformat())
+        if "airflow_l_min" in cfg:
+            self.info["airflow_l_min"] = cfg["airflow_l_min"]
         if "material_profile" in cfg:
             profile = cfg["material_profile"]
             self.info.update(profile_id=profile["id"], profile_name=profile["name"])
@@ -514,6 +519,7 @@ def main(mode, argv=None):
     parser.add_argument("--observer-screen", type=int, default=0, help="主试显示器序号，从 0 起")
     parser.add_argument("--observer-display", default="", help=argparse.SUPPRESS)
     parser.add_argument("--room", default="1")
+    parser.add_argument("--airflow-l-min", default=DEFAULT_AIRFLOW, help="气流量（L/min），仅记录，不控制仪器")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--smoke-test", action="store_true", help="自动界面检查，不连接仪器，不产生真实被试数据")
     parser.add_argument("--smoke-memory-kind", choices=[k for k, _ in MEMORY_KINDS], default="specific")
@@ -524,7 +530,7 @@ def main(mode, argv=None):
         parser.error("界面自动检查不能与 --execute 同时使用。")
     if args.record_respiration and (args.simulate or args.smoke_test):
         parser.error("--record-respiration 仅用于真实硬件，不能与 --simulate 或 --smoke-test 同时使用。")
-    confirmations = {}
+    confirmations = {"airflow_l_min": args.airflow_l_min}
     if args.batch is not None:
         confirmations["batch"] = args.batch
     if args.confirm_mapping:
@@ -536,6 +542,7 @@ def main(mode, argv=None):
     cfg, odors = load_protocol(args.config, override, confirmations, validate_hardware=False,
                                profile_id=args.profile)
     if args.plan:
+        print(f'气流量 {cfg["airflow_l_min"]:g} L/min（仅记录）')
         print(f'任务: {mode}；批次: {cfg["batch"]}；硬件配置: {cfg["execute_hardware"]}（--plan 不连接设备）')
         print("练习 1 次，仅 CH12 清洁空气，不计入正式评分" if practice_enabled(cfg, args.practice) else "本批跳过练习")
         if "material_profile" in cfg:
@@ -694,6 +701,7 @@ def main(mode, argv=None):
         previous_end = None
         for index, odor in enumerate(order, 1):
             current = dict(odor, participant=participant, room=room, mode=mode, batch=cfg["batch"],
+                           airflow_l_min=cfg["airflow_l_min"],
                            trial=index, status="started", executed=cfg["execute_hardware"])
             session.trials.append(current)
             timeline.trial(current)

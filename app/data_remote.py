@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, getproxies
 
 from profiles import valid_profile_id
+from records import valid_flow
 
 
 REPOSITORY = "silentcaty/Odor_RatingPilot-Data"
@@ -113,6 +114,9 @@ def _proxies():
 
 def _metadata(meta, stored=False):
     fields = {"origin", "size", "sha256", "identity", "materials", "batch"}
+    if isinstance(meta, dict) and "airflow_l_min" in meta:
+        fields.add("airflow_l_min")
+        _require(valid_flow(meta["airflow_l_min"]))
     if isinstance(meta, dict) and "table" in meta:
         fields.add("table")
         _require(_hex(meta["table"], 64))
@@ -309,6 +313,12 @@ class DataRemote:
                     pending[key] = (meta, data)
                 elif current[key]["identity"] != meta["identity"]:
                     raise RemoteError("同一条实验记录的内容不一致，未覆盖已有数据。")
+                elif "airflow_l_min" in meta:
+                    if "airflow_l_min" not in current[key]:
+                        # Fill a missing condition in the index only, preserving all original blobs.
+                        pending[key] = (dict(current[key], airflow_l_min=meta["airflow_l_min"]), None)
+                    elif current[key]["airflow_l_min"] != meta["airflow_l_min"]:
+                        raise RemoteError("同一次实验的气流量不一致，未覆盖已有数据。")
             if not pending:
                 return 0
             try:
@@ -323,6 +333,9 @@ class DataRemote:
         changes = []
         updated = dict(current)
         for key, (meta, data) in pending.items():
+            if data is None:
+                updated[key] = meta
+                continue
             # Retry a race without re-uploading blobs that are already present.
             if key not in staged:
                 staged[key] = [self._store(data[offset:offset + PART_SIZE])

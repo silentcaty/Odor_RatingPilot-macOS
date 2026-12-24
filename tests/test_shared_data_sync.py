@@ -13,8 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 from data_sync import eligible, sync_version
 from profiles import layout, load_profile
-from rating_stats import load_ratings
-from records import read_record, scan_real
+from rating_stats import export_stats, load_ratings
+from records import export_index, read_record, scan_real, version_directory
+from test_shared_remote import MemoryRemote
 
 
 class Remote:
@@ -62,6 +63,77 @@ class SyncTests(unittest.TestCase):
 
     def sync(self, root, mode="both", version="v1"):
         return sync_version(root, version, self.remote, mode)
+
+    def test_named_folders_reuse_across_dates_and_resist_collisions(self):
+        group = version_directory(self.a, "v1", "材料", "2026-11-30T10:00", "2026-12-01")
+        self.assertEqual(group.name, "材料_2026-11-30")
+        self.assertEqual(version_directory(self.a, "v1", "材料", "", "2026-12-30"), group)
+        self.assertEqual(version_directory(self.a, "v2", "材料", "", "2026-11-30").name,
+                         "材料_2026-11-30 (2)")
+        unsafe = version_directory(self.a, "v3", "../../bad:*/", "", "2026-12-01")
+        self.assertEqual(unsafe.resolve().parent, self.a.resolve())
+        self.assertNotIn(":", unsafe.name)
+        run = self.save(self.a, airflow_l_min=3)
+        run.parent.rename(group / "S1")
+        record, = scan_real(self.a)
+        self.assertEqual(record.notice, "")
+        self.sync(self.a)
+        self.sync(self.b)
+        downloaded, = scan_real(self.b)
+        self.assertEqual(downloaded.airflow_l_min, 3)
+        self.assertEqual(downloaded.run_key, record.run_key)
+        self.assertEqual(json.loads((downloaded.folder/"session.json").read_text(encoding="utf-8"))
+                         ["trials"][0]["airflow_l_min"], 3)
+        self.sync(self.b)
+        self.assertEqual(self.remote.uploads, 1)
+
+    def test_supplement_preserves_original_private_snapshot_and_foreign_files(self):
+        self.remote = MemoryRemote()
+        path = self.save(self.a) / "session.json"
+        self.sync(self.a)
+        self.sync(self.b)
+        downloaded, = scan_real(self.b)
+        other = downloaded.folder/"session.json"
+        previous = other.read_bytes()
+        meta = self.remote.index("v1")[downloaded.run_key]
+        old = self.remote.download("v1", downloaded.run_key, meta)
+        data = json.loads(path.read_bytes())
+        data["airflow_l_min"] = 4.5
+        data["trials"][0]["airflow_l_min"] = 4.5
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.sync(self.a, "download")
+        self.assertEqual(self.remote.commits, 1)
+        self.sync(self.a, "upload")
+        changed = self.remote.index("v1")[downloaded.run_key]
+        self.assertEqual(changed, dict(meta, airflow_l_min=4.5))
+        self.assertEqual(self.remote.download("v1", downloaded.run_key, changed), old)
+        self.sync(self.b, "download")
+        self.assertEqual(other.read_bytes(), previous)
+        record, = scan_real(self.b)
+        self.assertEqual(record.airflow_l_min, 4.5)
+        self.sync(self.b)
+        self.assertEqual(self.remote.commits, 2)
+        path.write_text(json.dumps(dict(data, airflow_l_min=5)), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "气流量"):
+            self.sync(self.a)
+        self.assertEqual(self.remote.commits, 2)
+
+    def test_flow_analysis_counts_only_selected_runs_and_preserves_unknowns(self):
+        self.save(self.a, 1, score=1)
+        self.save(self.a, 2, score=4, airflow_l_min=3)
+        self.save(self.a, 3, score=7, airflow_l_min=6)
+        records = scan_real(self.a)
+        self.assertEqual(load_ratings(records, "v1").summarize()[0].trials, 3)
+        for flow, expected in ((None, 1), (3, 4), (6, 7)):
+            data = load_ratings(records, "v1", airflow=flow)
+            summary, = data.summarize()
+            self.assertEqual((summary.n, summary.trials, summary.means[0]), (1, 1, expected))
+        export_index(self.a/"index.csv", records)
+        export_stats(self.a/"stats.csv", data)
+        with (self.a/"index.csv").open(encoding="utf-8-sig") as stream:
+            self.assertEqual([r["气流量 (L/min)"] for r in csv.DictReader(stream)], ["6", "3", ""])
+        with (self.a/"stats.csv").open(encoding="utf-8-sig") as stream:
+            self.assertEqual(next(csv.DictReader(stream))["气流量筛选"], "6 L/min")
 
     def test_bidirectional_distinct_same_number_people_repeats_and_idempotence(self):
         self.save(self.a, 1, 1)
@@ -189,7 +261,7 @@ class SyncTests(unittest.TestCase):
         self.sync(self.a)
         self.sync(self.b)
         record, = scan_real(self.b)
-        self.assertEqual(record.folder.parents[1].resolve(), (self.b / "v1").resolve())
+        self.assertEqual(record.folder.parents[1].resolve(), (self.b / "材料_2026-12-01").resolve())
         with (record.folder / "responses.csv").open(encoding="utf-8-sig") as f:
             self.assertEqual(next(csv.DictReader(f))["selected_label"], "' =X")
 

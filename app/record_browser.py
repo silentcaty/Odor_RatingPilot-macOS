@@ -9,7 +9,7 @@ from editor import Choice, button, confirm, row
 from participant import read_participant
 from profiles import BUILTIN_PROFILES, DEFAULT_CONFIG, import_record_profile
 from rating_analysis import RatingAnalysis
-from records import _snapshot, export_index, is_version_directory, real_directories, scan, scan_real
+from records import _snapshot, export_index, flow_label, is_version_directory, real_directories, scan, scan_real
 from theme import label
 
 
@@ -89,8 +89,8 @@ class RecordBrowser(W.QDialog):
         layout.addLayout(filters)
         self.summary = _line("muted")
         layout.addWidget(self.summary)
-        self.table = _table(["开始时间", "被试编号", "材料版本", "批次", "评分任务", "状态"],
-                            [172, 108, 0, 70, 114, 140])
+        self.table = _table(["开始时间", "被试编号", "材料版本", "批次", "评分任务", "状态", "气流量"],
+                            [172, 108, 0, 64, 106, 128, 100])
         self.table.horizontalHeader().setMinimumSectionSize(64)
         layout.addWidget(self.table, 1)
         self.detail = _line()
@@ -149,7 +149,7 @@ class RecordBrowser(W.QDialog):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.table.setColumnHidden(4, event.size().width() < 910)
+        self.table.setColumnHidden(4, event.size().width() < 1000)
         self.table.setColumnWidth(1, 172 if event.size().width() >= 830 else 108)
         self.update_detail()
 
@@ -187,7 +187,8 @@ class RecordBrowser(W.QDialog):
         self.table.blockSignals(True)
         self.table.setUpdatesEnabled(False)
         _fill(self.table, [(r.date, r.subject, self.version_titles[r.version_key], r.batch, r.task,
-                            r.state + (" · 需核对" if r.notice and r.state != "待核对" else ""))
+                            r.state + (" · 需核对" if r.notice and r.state != "待核对" else ""),
+                            flow_label(r.airflow_l_min))
                            for r in self.filtered])
         for i, r in enumerate(self.filtered):
             if not r.version_id:
@@ -241,7 +242,7 @@ class RecordBrowser(W.QDialog):
         if not r:
             return
         # Only look up the selected run, never another batch or a matching local ID.
-        fields = [("被试编号", r.participant)]
+        fields = [("被试编号", r.participant), ("气流量", flow_label(r.airflow_l_min))]
         try:
             info = read_participant(r.folder, r.participant)
         except (ValueError, OSError):

@@ -9,7 +9,7 @@ import re
 from statistics import fmean, median, stdev
 
 from protocol import ODOR_QUESTIONS
-from records import TASKS, _one, _snapshot
+from records import TASKS, _one, _snapshot, flow_label
 
 
 DIMENSIONS = ("强度", "愉悦度", "唤醒度", "熟悉度")
@@ -36,6 +36,7 @@ class Ratings:
     simulated: bool
     task: str | None
     version_name: str = ""
+    flow_filter: str = "全部气流量"
     participants: tuple = ()
     skipped_runs: int = 0
     partial_runs: int = 0
@@ -114,6 +115,7 @@ def _read_run(record):
     executed = not record.simulated
     # A folder name, a CSV fallback or a stale selection is not a verified identity.
     if (version != record.version_id or not batch or batch != record.batch
+            or data.get("airflow_l_min", cfg.get("airflow_l_min", record.airflow_l_min)) != record.airflow_l_min
             or _one(data.get("participant")) != record.participant or not record.participant
             or data.get("executed") is not executed or data.get("synthetic_responses")
             or TASKS.get(data.get("mode")) != record.task or not isinstance(data.get("trials"), list)):
@@ -124,14 +126,17 @@ def _read_run(record):
     return data, items
 
 
-def load_ratings(records, version_id, *, simulated=False, task=None):
+def load_ratings(records, version_id, *, simulated=False, task=None, airflow="all"):
     """Read once per version. A task filter uses the same labels as Record.task."""
     result = Ratings(version_id, simulated, task)
+    if airflow != "all":
+        result.flow_filter = flow_label(airflow)
     seen, participants = set(), set()
     aliases, used_labels = {}, set()
     runs = set()
     for record in records:
         if (not version_id or record.version_id != version_id or record.simulated != simulated
+                or (airflow != "all" and record.airflow_l_min != airflow)
                 or (task and record.task != task) or record.folder in seen):
             continue
         seen.add(record.folder)
@@ -199,12 +204,12 @@ def export_stats(path, dataset, selected_participants=None):
     with Path(path).open("x", encoding="utf-8-sig", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["类别", "材料版本", "版本 ID", "评分任务", "材料序号", "批次",
-                         "材料名称", "浓度", "有效人数", "有效试次数"] +
+                         "材料名称", "浓度", "有效人数", "有效试次数", "气流量筛选"] +
                         [dim + metric for dim in DIMENSIONS for metric in ("均值", "标准差", "中位数")])
         for row in rows:
             values = ["演示" if dataset.simulated else "真实实验", dataset.version_name, dataset.version_id,
                       dataset.task or "全部任务", row.number, row.batch, row.name, row.concentration,
-                      row.n, row.trials]
+                      row.n, row.trials, dataset.flow_filter]
             for stats in zip(row.means, row.stdevs, row.medians):
                 values.extend(round(v, 6) if v is not None else "" for v in stats)
             writer.writerow(["'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))

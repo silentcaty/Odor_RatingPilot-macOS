@@ -20,7 +20,8 @@ from uuid import uuid4
 from profiles import FIELDS, layout, material_table, valid_profile_id, validate_profile
 from protocol import MEMORY_QUESTIONS, ODOR_QUESTIONS
 from rating_stats import _material, _read_run
-from records import _one, read_record, scan_real
+from records import (FLOW_NOTE, _one, matches_version, read_record, scan_real, valid_flow,
+                     version_directory)
 from storage import atomic_write_text, move_exclusive
 
 
@@ -128,6 +129,10 @@ def _prepare(record):
     if len(raw) > _LIMIT:
         raise ValueError("实验快照超过大小限制。")
     meta = dict(identity=_digest(raw), materials=materials, batch=record.batch)
+    # Flow is supplemental metadata. A later operator entry must not change
+    # the digest of an already-synchronized immutable experimental record.
+    if record.airflow_l_min is not None:
+        meta["airflow_l_min"] = record.airflow_l_min
     if profile:
         if signature(r for r in layout(profile, record.batch) if r["role"] == "odor") != materials:
             raise ValueError("实验记录与材料表冲突。")
@@ -195,6 +200,12 @@ def _receive(stage, version, key, meta, blob, site):
         raise ValueError("下载内容与所选材料或记录不符。")
     if origin != site:
         payload["sync_origin"] = origin
+    if "airflow_l_min" in meta:
+        if not valid_flow(meta["airflow_l_min"]):
+            raise ValueError("下载的气流量无效。")
+        payload["airflow_l_min"] = meta["airflow_l_min"]
+        for trial in payload["trials"]:
+            trial["airflow_l_min"] = meta["airflow_l_min"]
     session.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     _csv(folder / "trials.csv", payload["trials"])
     _csv(folder / "responses.csv", payload["responses"])
@@ -202,7 +213,8 @@ def _receive(stage, version, key, meta, blob, site):
         sheet = material_table(payload["config"]["material_profile"], record.batch)
         (folder / "materials.csv").write_bytes(sheet.encode("utf-8-sig"))
     subject = re.sub(r"[^\w-]", "_", record.participant)[:24] + "_" + origin[:8]
-    return folder, subject, "sync_" + key[:24]
+    saved_at = payload.get("config", {}).get("material_profile", {}).get("saved_at")
+    return folder, subject, "sync_" + key[:24], record.name, saved_at, record.started
 
 
 def _directory(parent, name):
@@ -233,13 +245,13 @@ def sync_version(root, version_id, remote, mode="both", progress=lambda _: None)
 
     for meta in index.values():
         check_materials(meta)
-    local, entries, origins = {}, {}, {}
+    local, entries, origins, supplements = {}, {}, {}, {}
     name, skipped, duplicates = "", 0, 0
     for record in scan_real(root):
         if record.version_id != version_id:
             continue
         try:
-            if record.folder.parents[1].name not in ("真实实验", version_id):
+            if not matches_version(record.folder.parents[1], version_id):
                 raise ValueError("记录目录与版本不一致。")
             key, meta, _, raw = _prepare(record)
         except _INVALID:
@@ -249,12 +261,20 @@ def sync_version(root, version_id, remote, mode="both", progress=lambda _: None)
         previous = local.get(key) or index.get(key)
         if previous and previous["identity"] != meta["identity"]:
             raise ValueError("同一被试、批次与开始时间的记录内容不同，已停止同步，未覆盖已有记录。")
+        if previous and "airflow_l_min" in previous:
+            flow = previous["airflow_l_min"]
+            if not valid_flow(flow) or meta.get("airflow_l_min", flow) != flow:
+                raise ValueError("同一次实验的气流量不一致或无效，已停止同步。")
+            if mode != "upload" and key in index and record.airflow_l_min is None:
+                supplements[record.folder] = dict(run_key=key, airflow_l_min=flow)
+            meta["airflow_l_min"] = flow
         local[key] = meta
         if previous:
             if key in index and not record.origin and index[key]["origin"] != site:
                 origins[key] = index[key]["origin"]
-            duplicates += 1
-            continue
+            if mode == "download" or "airflow_l_min" not in meta or "airflow_l_min" in previous:
+                duplicates += 1
+                continue
         if mode != "download":
             name = name or record.version
             blob = gzip.compress(raw, mtime=0)
@@ -272,13 +292,17 @@ def sync_version(root, version_id, remote, mode="both", progress=lambda _: None)
             downloads.append(_receive(Path(temp), version_id, key, meta, blob, site))
         uploaded = 0
         if entries:
-            progress(f"正在上传 {len(entries)} 份新记录…")
+            progress(f"正在上传 {len(entries)} 份记录或气流量补录…")
             uploaded = remote.upload(version_id, name, entries)
         for key, origin in origins.items():
             marker = _directory(root, ".odor-origins") / key
             atomic_write_text(marker, origin, create_only=True)
-        for folder, subject, run in downloads:
-            target = _directory(_directory(root, version_id), subject) / run
+        for folder, note in supplements.items():
+            atomic_write_text(folder / FLOW_NOTE, json.dumps(note), create_only=True)
+        for folder, subject, run, title, saved_at, started in sorted(downloads, key=lambda item: item[-1]):
+            group = version_directory(root, version_id, title, saved_at, started)
+            target = _directory(_directory(root, group.name), subject) / run
             move_exclusive(folder, target)
     return (f"新增上传 {uploaded} 份，下载 {len(downloads)} 份，跳过重复 {duplicates} 份。"
+            + (f" 本机补充气流量 {len(supplements)} 份。" if supplements else "")
             + (f"\n另有 {skipped} 份记录尚未结束、无完整试次或内容待核对，未同步。" if skipped else ""))

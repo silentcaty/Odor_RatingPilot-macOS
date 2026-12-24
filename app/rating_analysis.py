@@ -9,6 +9,7 @@ from qt_compat import C, G, W
 
 from editor import Choice, button, row
 from rating_stats import DIMENSIONS, export_stats, load_ratings
+from records import flow_label
 from theme import CheckBox, label
 
 COLORS = ("#1468D1", "#B14174", "#AE5709", "#007C73")
@@ -167,7 +168,10 @@ class RatingAnalysis(W.QDialog):
         self.tasks = Choice()
         self.tasks.addItems(["全部评分任务", "四维评分", "评分与记忆"])
         self.tasks.setMinimumWidth(172)
-        filters = row(label("材料版本"), self.versions, self.tasks)
+        self.airflow = Choice()
+        self.airflow.setAccessibleName("气流量筛选")
+        self.airflow.setMinimumWidth(128)
+        filters = row(label("材料版本"), self.versions, self.tasks, self.airflow)
         filters.setStretch(1, 1)
         layout.addLayout(filters)
 
@@ -219,15 +223,27 @@ class RatingAnalysis(W.QDialog):
         layout.addWidget(self.note)
         for b in self.findChildren(W.QPushButton):
             b.setAutoDefault(False)
-        self.versions.currentIndexChanged.connect(self.load)
+        self.versions.currentIndexChanged.connect(self.version_changed)
         self.tasks.currentIndexChanged.connect(self.load)
+        self.airflow.currentIndexChanged.connect(self.load)
         self.order.currentIndexChanged.connect(self.refresh)
+        self.version_changed()
+
+    def version_changed(self):
+        values = {r.airflow_l_min for r in self.records if r.version_id == self.versions.currentData()
+                  and r.simulated == self.simulated}
+        self.airflow.blockSignals(True)
+        self.airflow.clear()
+        self.airflow.addItem("全部气流量", "all")
+        for value in sorted(values, key=lambda v: (v is None, v)):
+            self.airflow.addItem(flow_label(value) if value is not None else "未记录气流量", value)
+        self.airflow.blockSignals(False)
         self.load()
 
     def load(self):
         task = self.tasks.currentText() if self.tasks.currentIndex() else None
         self.data = load_ratings(self.records, self.versions.currentData() or "",
-                                 simulated=self.simulated, task=task)
+                                 simulated=self.simulated, task=task, airflow=self.airflow.currentData())
         people = W.QWidget()
         stack = W.QVBoxLayout(people)
         stack.setContentsMargins(10, 8, 8, 8)
@@ -277,7 +293,7 @@ class RatingAnalysis(W.QDialog):
         self.table.setVisible(bool(rows))
         self.empty.setVisible(not rows)
         self.empty.setText("勾选左侧被试查看评分。" if self.checks else
-                           "本版本在所选任务下没有已完成并确认的四维评分。")
+                           "当前筛选条件下没有已完成并确认的四维评分。")
         self.export.setEnabled(bool(rows))
         self.image.setEnabled(bool(rows))
         legend = ("每列从左到右为 1–7 分，彩色圆点为均值。选上方维度查看分布。"
@@ -292,7 +308,8 @@ class RatingAnalysis(W.QDialog):
         self.save("图表", "png", self.render_chart)
 
     def save(self, title, suffix, write):
-        suggested = self.root / f"{self.kind}_{self.data.version_id}_评分{title}.{suffix}"
+        flow = "_" + self.airflow.currentText().replace(" L/min", "Lmin") if self.airflow.currentIndex() > 0 else ""
+        suggested = self.root / f"{self.kind}_{self.data.version_id}{flow}_评分{title}.{suffix}"
         name, _ = W.QFileDialog.getSaveFileName(self, "保存评分" + title, str(suggested),
                                                 f"{suffix.upper()} (*.{suffix})",
                                                 options=W.QFileDialog.Option.DontConfirmOverwrite)
@@ -331,7 +348,7 @@ class RatingAnalysis(W.QDialog):
             title = self.data.version_name or self.data.version_id
             view = "四维评分" if self.dimension < 0 else DIMENSIONS[self.dimension]
             painter.drawText(26, 37, painter.fontMetrics().elidedText(
-                f"{view}    ·    {title}", C.Qt.TextElideMode.ElideRight, 1140))
+                f"{view}    ·    {self.airflow.currentText()}    ·    {title}", C.Qt.TextElideMode.ElideRight, 1140))
             font.setBold(False)
             font.setPixelSize(14)
             painter.setFont(font)

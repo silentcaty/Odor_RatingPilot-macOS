@@ -76,8 +76,11 @@ class RegistrationTests(unittest.TestCase):
 
     def test_two_batches_and_new_id(self):
         win = self.win
+        self.assertEqual(win.airflow.text(), "3")
+        win.airflow.setText("4.5")
         with patch("workbench.confirm", return_value=True):
             win.advance_batch()
+        self.assertEqual(win.airflow.text(), "4.5")
         self.assertEqual((win.subject.text(), win.batch.currentText()), ("S01", "II"))
         self.assertEqual(self.details(), ("测试甲", "23", "女"))
         win.advance_batch()
@@ -110,6 +113,14 @@ class RegistrationTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertIn("年龄", warning.call_args.args[-1])
 
+    def test_invalid_flow_never_launches(self):
+        for value in ("", "0", "-1", "nan", "inf", "异常"):
+            self.win.airflow.setText(value)
+            with patch.object(W.QMessageBox, "warning") as warning, patch.object(self.win, "launch") as launch:
+                self.win.run_task()
+            launch.assert_not_called()
+            self.assertIn("气流量", warning.call_args.args[-1])
+
     def test_console_pipe_to_early_exit_and_retry(self):
         win = self.win
         with patch.object(C.QProcess, "start") as start, patch.object(C.QProcess, "write") as write, \
@@ -121,6 +132,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertNotIn("测试甲", self.config.read_text(encoding="utf-8"))
         args = argv[argv.index("dimensions")+1:]
         self.assertIn("--simulate", args)
+        self.assertEqual(float(args[args.index("--airflow-l-min")+1]), 3.)
         self.assertIn("--participant-stdin", args)
         ui = Mock(refresh_hz=60)
         ui.now.return_value = 0.0
@@ -132,6 +144,7 @@ class RegistrationTests(unittest.TestCase):
                 patch.object(experiment, "PsychoPyUI", return_value=ui):
             experiment.main("dimensions", args + ["--output", str(output)])
             self.assertNotIn("测试甲", log.getvalue())
+        self.assertEqual(json.loads((output/"session.json").read_text(encoding="utf-8"))["airflow_l_min"], 3.)
         self.assertEqual(read_participant(output, "S01"), normalize_participant("S01", "测试甲", 23, "女"))
         for path in output.iterdir():
             if path.is_file() and path.name != LOCAL_FILE:

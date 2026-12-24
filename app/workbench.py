@@ -14,7 +14,7 @@ from editor import Choice, MaterialEditor, button, confirm, row
 from hardware import STARTUP_FAILURE_PREFIX, check_channel
 from participant import GENDERS, has_details, normalize_participant
 from profiles import CHANNELS, DEFAULT_CONFIG, ROOT, connection_summary, layout as box_layout, ROLES
-from protocol import load_protocol, number, trial_order, unmapped_channels
+from protocol import DEFAULT_AIRFLOW, load_protocol, number, trial_order, unmapped_channels
 from record_browser import RecordBrowser
 from settings import NUMERIC_FIELDS, write_defaults
 from telemetry import RESPIRATION_FOLDER_PREFIX, RespirationProgress
@@ -372,6 +372,10 @@ class Workbench(W.QMainWindow):
         self.subject_gender.currentIndexChanged.connect(self.bind_registration)
         self.room.setMinimumWidth(68)
         self.room.setFixedWidth(108)
+        self.airflow = W.QLineEdit(str(DEFAULT_AIRFLOW))
+        self.airflow.setFixedWidth(61)
+        self.airflow.setAccessibleName("气流量（L/min）")
+        self.airflow.setToolTip("填写仪器实际设置的气流量，单位为 L/min。这里只记录数值，需在仪器上调节。")
         self.fullscreen = CheckBox("被试全屏")
         self.fullscreen.setChecked(cfg["fullscreen"])
         self.record = CheckBox("同步采集呼吸信号")
@@ -399,7 +403,14 @@ class Workbench(W.QMainWindow):
         self.batch.setFixedWidth(108)
         batch_label = label("运行批次", "field")
         batch_label.setFixedWidth(58)
-        fields.addLayout(field_row("评分任务", self.task, 72))
+        flow_label = label("气流量", "field")
+        flow_label.setFixedWidth(58)
+        flow = row(self.airflow, label("L/min"))
+        flow.setSpacing(6)
+        task = row(field_row("评分任务", self.task, 72), flow_label, flow)
+        task.setSpacing(16)
+        task.setStretch(0, 1)
+        fields.addLayout(task)
         batches = row(field_row("批次顺序", self.batch_order, 72), batch_label, self.batch)
         batches.setSpacing(16)
         batches.setStretch(0, 1)
@@ -505,6 +516,7 @@ class Workbench(W.QMainWindow):
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.port.textChanged.connect(self.clear_hardware_check)
         self.room.currentIndexChanged.connect(self.clear_hardware_check)
+        self.airflow.textChanged.connect(self.clear_hardware_check)
         self.mode_changed()
         return page
 
@@ -726,7 +738,8 @@ class Workbench(W.QMainWindow):
         if self.editor.dirty:
             raise ValueError("请先保存或还原材料版本。")
         values = {key: field.text() for key, field in self.numbers.items()}
-        values.update(batch=self.batch.currentText(), fullscreen=self.fullscreen.isChecked(), port=self.port.text().strip() or None,
+        values.update(batch=self.batch.currentText(), airflow_l_min=self.airflow.text().strip(),
+                      fullscreen=self.fullscreen.isChecked(), port=self.port.text().strip() or None,
                       repeats=self.repeats.value(), randomize=self.random.isChecked(),
                       mapping_confirmed=self.hardware_checked.isChecked(), delay_calibrated=self.hardware_checked.isChecked())
         cfg, odors = load_protocol(self.config, execute, values, profile_id=self.editor.current["id"])
@@ -795,6 +808,7 @@ class Workbench(W.QMainWindow):
             cfg, odors = self.settings()
             args = [self.task_name(), "--config", str(self.config), "--profile", cfg["active_profile"], "--batch="+cfg["batch"],
                     "--participant=" + subject, "--room", self.room.currentText(),
+                    "--airflow-l-min", str(cfg["airflow_l_min"]),
                     "--practice" if self.practice.isChecked() else "--no-practice"]
             screens = qt_display_keys(W.QApplication)
             if None in screens or (len(screens) > 1 and (not all(screens) or len(set(screens)) != len(screens))):
@@ -824,7 +838,7 @@ class Workbench(W.QMainWindow):
                 message = (f'{self.task.currentText()}    {self.editor.current["name"]}  ·  {cfg["batch"]} 批\n'
                            f'{connection_summary(self.editor.current, cfg["batch"])}\n'
                            f'被试 {subject}，串口 {cfg["port"] or "自动查找"}，{practice}，共 {len(odors)*cfg["repeats"]} 个试次。\n'
-                           f'{delay}。\n'
+                           f'气流量 {cfg["airflow_l_min"]:g} L/min（请在仪器上设置），{delay}。\n'
                            f'呼吸采集{"开启" if self.record.isChecked() else "关闭"}，'
                            f'被试画面监看{"开启" if self.view.isChecked() else "关闭"}。\n\n'
                            "请确认本批瓶位、通道与空气管路正确，鼻端实测延迟与设置一致。\n"

@@ -49,6 +49,8 @@ class ParticipantSettingsTests(unittest.TestCase):
     def test_retry_keeps_private_values_out_of_defaults_and_debug_handlers(self):
         def enter(dlg):
             self.assertEqual(self.details, {})
+            self.assertEqual(dlg.data["气流量（L/min）"], "3")
+            dlg.data["气流量（L/min）"] = "4.25"
             for label in ("被试编号", "姓名", "年龄（周岁）", "性别"):
                 dlg.controls[label].blockSignals.assert_called_once_with(True)
             dlg.controls["被试编号"].text.return_value = " P99 "
@@ -58,6 +60,7 @@ class ParticipantSettingsTests(unittest.TestCase):
 
         def correct(dlg):
             self.assertEqual(self.details, {})
+            self.assertEqual(dlg.data["气流量（L/min）"], "4.25")
             self.assertEqual(dlg.data["被试编号"], "P99")
             self.assertEqual(dlg.data["姓名"].strip(), "示例甲")
             self.assertEqual(dlg.data["性别"], "女")
@@ -67,6 +70,7 @@ class ParticipantSettingsTests(unittest.TestCase):
         edits = iter([enter, correct])
         cfg, _, participant, room = self.setup_dialog(lambda dlg: next(edits)(dlg))
         self.assertEqual((participant, room), ("P99", "1"))
+        self.assertEqual(cfg["airflow_l_min"], 4.25)
         self.assertEqual(self.details, dict(participant="P99", name="示例甲", age=25, gender="女"))
         for key in self.details:
             self.assertNotIn(key, cfg)

@@ -81,7 +81,7 @@ class SyncDialog(W.QDialog):
         mode_row = row(self.modes, self.direction)
         mode_row.setStretch(1, 1)
         layout.addLayout(mode_row)
-        layout.addWidget(_note("仅同步所选版本的真实实验记录，含被试编号、时间、材料、评分和记忆回答。"
+        layout.addWidget(_note("仅同步所选版本的真实实验记录，含被试编号、时间、气流量、材料、评分和记忆回答。"
                                "演示、原始呼吸波形和设备日志留在本机。"))
         path = _note("本机目录  " + str(self.root))
         path.setToolTip(str(self.root))
@@ -211,8 +211,8 @@ class SyncDialog(W.QDialog):
             mode = "download"
         if mode != "download":
             if not confirm(self, "确认向私有库上传", f"{self.names[key]}\n版本 ID   {key}\n\n"
-                           "此版本全部可同步记录中的被试编号、实验时间、材料、评分和记忆回答将对仓库成员可见。"
-                           "请确认已获准共享，且未使用真实姓名。重复记录会自动跳过。"):
+                           "此版本全部可同步记录中的被试编号、实验时间、气流量、材料、评分和记忆回答将对仓库成员可见。"
+                           "请确认已获准共享，且未使用真实姓名。已有记录仅补充缺失的气流量。"):
                 return
         remote = self.remote
         root = self.root

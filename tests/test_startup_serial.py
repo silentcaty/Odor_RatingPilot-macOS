@@ -132,8 +132,10 @@ class StartupSerialTests(unittest.TestCase):
                                     "--view", "--observer-screen", "1", *explicit])
                 observer.assert_not_called()
                 snapshot, = root.rglob("session.json")
+                day = snapshot.parent.name[:8]
+                named = f"演示 · 20 种（原表前 20 项）_{day[:4]}-{day[4:6]}-{day[6:]}"
                 if output == "default":
-                    self.assertEqual(snapshot.parent.parent, archive/"demo20"/"TEST")
+                    self.assertEqual(snapshot.parent.parent, archive/named/"TEST")
                     self.assertIn(str(snapshot.parent), out.getvalue())
                     self.assertIn("启动诊断已转存", out.getvalue())
                     self.assertEqual(list((root/"data").rglob("session.json")), [])
@@ -141,7 +143,7 @@ class StartupSerialTests(unittest.TestCase):
                     self.assertEqual(snapshot.parent, root/"run")
                 else:
                     self.assertIn("启动诊断转存失败", err.getvalue())
-                    self.assertEqual(snapshot.parent.parent, root/"data"/"demo20"/"TEST")
+                    self.assertEqual(snapshot.parent.parent, root/"data"/named/"TEST")
                 saved = json.loads(snapshot.read_text(encoding="utf-8"))
                 self.assertEqual((saved["status"], saved["batch"], saved["attempted_port"]),
                                  ("error", "II", "/dev/cu.MOCK_PORT"))
