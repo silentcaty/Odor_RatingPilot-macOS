@@ -84,6 +84,8 @@ class SyncTests(unittest.TestCase):
 
     def test_selection_privacy_memory_and_partial_runs(self):
         folder = self.save(self.a, status="aborted")
+        from participant import LOCAL_FILE, normalize_participant, save_participant
+        save_participant(folder, normalize_participant("S1", "hidden-local-name", 25, "女"))
         original = (folder / "session.json").read_bytes()
         self.save(self.a, 2, status="started")
         self.save(self.a, 3, executed=False)
@@ -101,6 +103,8 @@ class SyncTests(unittest.TestCase):
         self.assertTrue(eligible(record))
         self.assertTrue(record.origin and record.origin[:8] in record.subject)
         self.assertFalse((record.folder / "credentials.txt").exists())
+        self.assertFalse((record.folder / LOCAL_FILE).exists())
+        self.assertTrue((folder / LOCAL_FILE).is_file())
         self.assertEqual(load_ratings([record], "v1").partial_runs, 1)
         with (record.folder / "responses.csv").open(encoding="utf-8-sig") as f:
             self.assertEqual(next(csv.DictReader(f))["value"], "6")

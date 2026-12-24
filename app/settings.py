@@ -4,6 +4,7 @@ import json
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from participant import GENDERS, normalize_participant
 from protocol import load_protocol, number
 from profiles import DEFAULT_CONFIG, connection_summary
 from storage import atomic_write_text
@@ -34,9 +35,11 @@ def write_defaults(path, values):
 
 
 def show_settings(config_path, cfg, participant=None, room="1", include_identity=True,
-                  for_execution=True, before_show=None, forced_execute=None):
+                  for_execution=True, before_show=None, forced_execute=None, participant_details=None):
     from psychopy import gui
     values = dict(cfg)
+    name, age, gender = "", "", ""
+    gender_prompt = "请选择"
     last_error = ""
     while True:
         dlg = gui.Dlg(title="气味实验参数设置", labelButtonOK="开始实验" if include_identity else "应用设置",
@@ -55,13 +58,23 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
             dlg.addText(f'清洁空气 CH{cfg["clean_air_channel"]}：开始、评分及休息持续吹气；'
                         '递送时连续关空气、开气味，结束后立即切回。')
         fields = []
+        private_readers = {}
 
-        def add(key, label, initial, choices=None, tip=""):
-            dlg.addField(label, initial=initial, choices=choices, tip=tip)
+        def add(key, label, initial, choices=None, tip="", private=False):
+            widget = dlg.addField(label, initial=initial, choices=choices, tip=tip)
             fields.append((key, label))
+            # PsychoPy Qt logs edited field values at DEBUG. Read identity
+            # widgets directly on OK so keystrokes never enter those handlers.
+            if private and hasattr(widget, "blockSignals"):
+                widget.blockSignals(True)
+                private_readers[key] = widget.currentText if choices else widget.text
 
         if include_identity:
-            add("participant", "被试编号", participant or "")
+            add("participant", "被试编号", participant or "", private=True)
+            dlg.addText("姓名、年龄和性别选填，仅保存在本机。")
+            add("name", "姓名", name, private=True)
+            add("age", "年龄（周岁）", age, private=True)
+            add("gender", "性别", gender or gender_prompt, choices=[gender_prompt, *GENDERS[1:]], private=True)
             add("room", "房间", room, choices=["1", "2"])
         for key, label in NUMERIC_FIELDS:
             add(key, label, str(values[key]))
@@ -89,8 +102,12 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
             return None
         raw = {key: dlg.data[label] if isinstance(dlg.data, Mapping) else dlg.data[i]
                for i, (key, label) in enumerate(fields)}
+        raw.update({key: read() for key, read in private_readers.items()})
         participant = str(raw.get("participant", participant or "")).strip()
         room = str(raw.get("room", room))
+        if include_identity:
+            name, age = str(raw["name"]), str(raw["age"])
+            gender = "" if raw["gender"] == gender_prompt else raw["gender"]
         try:
             if include_identity and not participant:
                 raise ValueError("请填写被试编号。")
@@ -99,6 +116,8 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
             values.update(delay_calibrated=bool(raw["delay_calibrated"]), batch=str(raw.get("batch", cfg["batch"])).strip(),
                           execute_hardware=raw["mode"] == real, port=str(raw["port"]).strip() or None,
                           fullscreen=bool(raw["fullscreen"]), mapping_confirmed=bool(raw["mapping_confirmed"]))
+            if include_identity:
+                details = normalize_participant(participant, name, age, gender)
             updated, odors = load_protocol(config_path,
                                            execute_override=forced_execute,
                                            overrides={key: values[key] for key in PERSISTED_FIELDS},
@@ -106,6 +125,8 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
                                            validate_hardware=for_execution)
             if raw["save_defaults"]:
                 write_defaults(config_path, updated)
+            if include_identity and participant_details is not None:
+                participant_details.update(details)
             return updated, odors, participant, room
         except (ValueError, OSError) as exc:
             last_error = str(exc)

@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from hardware import STARTUP_FAILURE_PREFIX, ValveController
+from participant import decode_participant, save_participant
 from presentation import present_odor
 from odor_page import OdorRatingsPage
 from settings import show_settings
@@ -505,6 +506,7 @@ def main(mode, argv=None):
                            help="本批不采集呼吸信号，真实控制时须同时关闭波形监看")
     parser.set_defaults(record_respiration=None)
     parser.add_argument("--participant")
+    parser.add_argument("--participant-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--view", action="store_true", help="在主试屏显示被试画面与操作")
     parser.add_argument("--signal", action="store_true", help="主试屏显示带阶段标记的呼吸波形，演示时用模拟信号")
     parser.add_argument("--subject-screen", type=int, default=0, help="被试显示器序号，从 0 起")
@@ -559,6 +561,14 @@ def main(mode, argv=None):
                   f'delay {odor["effective_delay_ms"]:g} ms（{"已填校准值" if odor["delay_calibrated"] else "未校准示例"}）')
         return
     participant, room = args.participant, args.room
+    details = {}
+    if args.participant_stdin:
+        if not participant or args.smoke_test:
+            parser.error("被试登记需要本次实验编号。")
+        try:
+            details = decode_participant(sys.stdin.buffer.readline(), participant.strip())
+        except (OSError, ValueError, AttributeError):
+            parser.error("未能接收本次被试信息，请核对后重新开始。")
     if args.smoke_test:
         participant = "SMOKE_TEST"
         cfg.update(white_s=.08, yellow_s=.12, green_s=.12, delay_ms=80,
@@ -566,7 +576,8 @@ def main(mode, argv=None):
                    fullscreen=False, repeats=1, response_timeout_s=0)
         odors = [dict(odors[0], onset_delay_s=.08, effective_delay_ms=80, delay_calibrated=False)]
     elif not participant:
-        setup = show_settings(args.config, cfg, room=room, forced_execute=override)
+        setup = show_settings(args.config, cfg, room=room, forced_execute=override,
+                              participant_details=details)
         if setup is None:
             return
         cfg, odors, participant, room = setup
@@ -646,6 +657,8 @@ def main(mode, argv=None):
                 session.respiration.record_marker(command)
             valve.marker_sink = both_markers
         session.info["resolved_port"] = valve.port
+        # Keep personal details out of startup diagnostics and all shared snapshots.
+        save_participant(session.folder, details)
         session.save(valve)
         # The reader holds events.csv open on Windows. Start it only after initialization,
         # including clean air and optional capture. It reads the timeline from the start.

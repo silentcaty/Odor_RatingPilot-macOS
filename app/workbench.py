@@ -12,6 +12,7 @@ from qt_compat import C, G, W, MACOS, enable_high_dpi
 from displays import qt_display_keys
 from editor import Choice, MaterialEditor, button, confirm, row
 from hardware import STARTUP_FAILURE_PREFIX, check_channel
+from participant import GENDERS, has_details, normalize_participant
 from profiles import CHANNELS, DEFAULT_CONFIG, ROOT, connection_summary, layout as box_layout, ROLES
 from protocol import load_protocol, number, trial_order, unmapped_channels
 from record_browser import RecordBrowser
@@ -352,6 +353,23 @@ class Workbench(W.QMainWindow):
         self.subject, self.room = W.QLineEdit(), choice("1", "2")
         self.subject.setPlaceholderText("填写被试编号")
         self.subject.setClearButtonEnabled(True)
+        self.subject_name = W.QLineEdit()
+        self.subject_name.setPlaceholderText("选填，仅本机保存")
+        self.subject_age = W.QLineEdit()
+        self.subject_age.setPlaceholderText("周岁")
+        self.subject_age.setFixedWidth(82)
+        self.subject_gender = choice("未填写", *GENDERS[1:])
+        self.subject_gender.setFixedWidth(108)
+        for field, title in ((self.subject_name, "姓名"), (self.subject_age, "年龄"),
+                             (self.subject_gender, "性别")):
+            field.setAccessibleName(title)
+            field.setToolTip("姓名、年龄、性别均可选填，仅保存在本机，不随评分同步。")
+        self._subject_id = ""
+        self.subject.textChanged.connect(self.subject_changed)
+        self.subject.editingFinished.connect(self.bind_registration)
+        self.subject_name.textChanged.connect(self.bind_registration)
+        self.subject_age.textChanged.connect(self.bind_registration)
+        self.subject_gender.currentIndexChanged.connect(self.bind_registration)
         self.room.setMinimumWidth(68)
         self.room.setFixedWidth(108)
         self.fullscreen = CheckBox("被试全屏")
@@ -371,6 +389,13 @@ class Workbench(W.QMainWindow):
         identity.setSpacing(16)
         identity.setStretch(0, 1)
         fields.addLayout(identity)
+        gender_label = label("性别", "field")
+        gender_label.setFixedWidth(58)
+        details = row(field_row("姓名", self.subject_name, 72),
+                      field_row("年龄", self.subject_age, 38), gender_label, self.subject_gender)
+        details.setSpacing(16)
+        details.setStretch(0, 1)
+        fields.addLayout(details)
         self.batch.setFixedWidth(108)
         batch_label = label("运行批次", "field")
         batch_label.setFixedWidth(58)
@@ -747,12 +772,25 @@ class Workbench(W.QMainWindow):
     def task_name(self):
         return ("dimensions", "memory")[self.task.currentIndex()]
 
+    def bind_registration(self):
+        # If a name was entered first, let the operator finish typing the initial ID.
+        self._subject_id = self.subject.text().strip()
+
+    def subject_changed(self, text):
+        # Keep the same registration while changing batches or retrying a run.
+        if self._subject_id and text.strip() != self._subject_id:
+            # Reset undo history as well, so the next person cannot recover prior entries.
+            self.subject_name.setText("")
+            self.subject_age.setText("")
+            self.subject_gender.setCurrentIndex(0)
+
     def run_task(self):
         real = self.mode.currentIndex() == 1
         subject = self.subject.text().strip()
+        self.bind_registration()
         try:
-            if not subject:
-                raise ValueError("请填写被试编号。")
+            details = normalize_participant(subject, self.subject_name.text(), self.subject_age.text(),
+                                            GENDERS[self.subject_gender.currentIndex()])
             # Preview the proposed setup without granting permission to control the device.
             cfg, odors = self.settings()
             args = [self.task_name(), "--config", str(self.config), "--profile", cfg["active_profile"], "--batch="+cfg["batch"],
@@ -808,7 +846,7 @@ class Workbench(W.QMainWindow):
             else:
                 args.append("--simulate")
             write_defaults(self.config, cfg)
-            self.launch(args, experiment=True)
+            self.launch(args, experiment=True, participant_details=details)
         except (OSError, ValueError) as exc:
             W.QMessageBox.warning(self, "无法启动实验", str(exc))
 
@@ -856,7 +894,7 @@ class Workbench(W.QMainWindow):
     def monitor(self):
         self.launch(["monitor", "--port=" + self.port.text().strip()])
 
-    def launch(self, args, experiment=False):
+    def launch(self, args, experiment=False, participant_details=None):
         if self.process is not None:
             return
         self.log.clear()
@@ -878,7 +916,14 @@ class Workbench(W.QMainWindow):
             if "--execute" in args and "--record-respiration" in args:
                 self.respiration_indicator = RespirationIndicator(self)
             self.hide()
+        # Send registration over the child's private input pipe, never in argv or settings.
+        send_details = experiment and participant_details and has_details(participant_details)
+        if send_details:
+            args = [*args, "--participant-stdin"]
         process.start(sys.executable, ["-X", "utf8", "-u", "-B", str(ROOT / "run.py"), *args])
+        if send_details:
+            process.write((json.dumps(participant_details) + "\n").encode("ascii"))
+            process.closeWriteChannel()
 
     def eventFilter(self, target, event):
         # macOS can send Quit from the Dock even while the console is hidden.

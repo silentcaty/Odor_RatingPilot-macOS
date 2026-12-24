@@ -6,6 +6,7 @@ from pathlib import Path
 from qt_compat import C, G, W
 
 from editor import Choice, button, confirm, row
+from participant import read_participant
 from profiles import BUILTIN_PROFILES, DEFAULT_CONFIG, import_record_profile
 from rating_analysis import RatingAnalysis
 from records import _snapshot, export_index, is_version_directory, real_directories, scan, scan_real
@@ -97,9 +98,10 @@ class RecordBrowser(W.QDialog):
         layout.addWidget(self.detail)
         layout.addWidget(self.hint)
         self.export = button("导出清单…", self.save_index, "quiet")
+        self.participant_info = button("被试信息", self.show_participant)
         self.materials = button("查看当时材料", self.show_materials)
         self.open_run = button("打开本次文件夹", self.open_selected, "primary")
-        layout.addLayout(row(self.export, None, self.materials, self.open_run))
+        layout.addLayout(row(self.export, None, self.participant_info, self.materials, self.open_run))
         for b in self.findChildren(W.QPushButton):
             b.setAutoDefault(False)
         self.category.currentIndexChanged.connect(self.reload)
@@ -206,6 +208,7 @@ class RecordBrowser(W.QDialog):
 
     def update_detail(self):
         r = self.selected()
+        self.participant_info.setEnabled(bool(r))
         self.materials.setEnabled(bool(r and r.materials))
         self.open_run.setEnabled(bool(r))
         if not r:
@@ -232,6 +235,51 @@ class RecordBrowser(W.QDialog):
         if not r.version_id:
             hints.append("缺少版本 ID，请按当时的材料清单核对" if r.materials else "无法确认材料版本")
         self.hint.setText("。".join(hints) or "版本和气味取自本次记录，修改材料表不会改变这里的内容。")
+
+    def show_participant(self):
+        r = self.selected()
+        if not r:
+            return
+        # Only look up the selected run, never another batch or a matching local ID.
+        fields = [("被试编号", r.participant)]
+        try:
+            info = read_participant(r.folder, r.participant)
+        except (ValueError, OSError):
+            note = "无法读取本次被试信息，请核对本次文件夹中的登记文件。"
+        else:
+            if info is not None:
+                age = f"{info['age']} 岁" if info["age"] is not None else ""
+                fields.extend([("姓名", info["name"]), ("年龄", age), ("性别", info["gender"])])
+                note = "姓名、年龄和性别只保存在本机，不同步。"
+            elif r.origin:
+                note = "同步记录不含姓名、年龄和性别。\n请在采集电脑上查看。"
+            else:
+                note = "本机没有这次实验的姓名、年龄和性别登记。"
+
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("被试信息")
+        dialog.setWindowFlag(C.Qt.WindowType.WindowContextHelpButtonHint, False)
+        dialog.setMinimumWidth(340)
+        layout = W.QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(16)
+        form = W.QGridLayout()
+        form.setSpacing(12)
+        form.setColumnStretch(1, 1)
+        for i, (title, text) in enumerate(fields):
+            form.addWidget(label(title), i, 0)
+            value = _line("section" if i == 0 else "")
+            value.setText(text or "未填写")
+            if value.fontMetrics().horizontalAdvance(text) > 220:
+                value.setToolTip(escape(text))
+            form.addWidget(value, i, 1)
+        layout.addLayout(form)
+        hint = _line("muted")
+        hint.setText(note)
+        layout.addWidget(hint)
+        layout.addLayout(row(None, button("关闭", dialog.accept)))
+        dialog.exec()
+        dialog.deleteLater()
 
     def show_analysis(self):
         key = self.versions.currentData()
