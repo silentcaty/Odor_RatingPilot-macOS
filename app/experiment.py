@@ -172,6 +172,10 @@ class UserAbort(Exception):
     pass
 
 
+# Keep cue names stable in the event log. Use the same colors in both displays.
+FIXATION_COLORS = {"white": "white", "yellow": "#D8C444", "green": "#40D66B"}
+
+
 class PsychoPyUI:
     def __init__(self, cfg, smoke=False, screenshots=None):
         from psychopy import core, event, visual
@@ -231,12 +235,12 @@ class PsychoPyUI:
     def prepare_previews(self):
         # Pre-render only the participant's cross and banner, never capture the desktop.
         try:
-            for color in ("white", "yellow", "green"):
+            for cue, color in FIXATION_COLORS.items():
                 self.win.clearBuffer()
                 self.cross.fillColor = self.cross.lineColor = color
                 self.cross.draw()
                 self.banner.draw()
-                self.cues[color] = self._frame("back")
+                self.cues[cue] = self._frame("back")
         except Exception as exc:
             self.timeline.preview_error = f"注视画面预览不可用 {exc}"
         finally:
@@ -278,8 +282,7 @@ class PsychoPyUI:
 
     def fixation(self, color):
         self.mouse.setVisible(False)
-        self.cross.fillColor = color
-        self.cross.lineColor = color
+        self.cross.fillColor = self.cross.lineColor = FIXATION_COLORS[color]
         # Screenshots are taken only after critical timing, on response pages.
         onset = self.flip([self.cross])
         if getattr(self, "timeline", None) and color in self.cues:
@@ -656,6 +659,7 @@ def main(mode, argv=None):
                  "十字变黄时，请调整呼吸，准备吸气。",
                  "十字变绿时，请开始一次自然、平稳的吸气。",
                  "闻完后，请分别评价强度、愉悦度、唤醒度和熟悉度。",
+                 "愉悦度看气味好不好闻，唤醒度看它让您感到平静还是兴奋。",
                  *(["之后请回答是否想起亲身经历，并评价相关记忆体验。"] if mode == "memory" else []),
                  "点击圆点选择分数，提交前可以改选。",
                  "四项都选好后，按空格键或点击「继续」提交。"], capture="instructions")
@@ -762,9 +766,9 @@ def main(mode, argv=None):
             ui.timeline = None  # Extra diagnostic screenshots are outside the task.
             ui.inter_odor_wait(ui.now()+.15)
             # Capture fixation appearance outside any simulated trial.
-            for color in ("white", "yellow", "green"):
+            for cue, color in FIXATION_COLORS.items():
                 ui.cross.fillColor = ui.cross.lineColor = color
-                ui.flip([ui.cross], capture="fixation_"+color)
+                ui.flip([ui.cross], capture="fixation_"+cue)
     except UserAbort as exc:
         session.info.update(status="aborted", error=str(exc))
         if current and current["status"] != "completed":
