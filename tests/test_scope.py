@@ -30,6 +30,7 @@ class ScopeTests(unittest.TestCase):
         self.source = observer.DemoFeed()
         self.source.poll()
         self.win = observer.SignalWindow(self.source)
+        self.win.all_inputs.click()  # Exercise the full three-input layout.
         self.addCleanup(self.win.close)
         self.win.resize(1030, 465)
         self.win.show()

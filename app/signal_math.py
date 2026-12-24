@@ -5,6 +5,90 @@ import math
 import sys
 
 
+GAP_S = .5
+BURST_S = .012
+MEAN_RADIUS_S = .04
+
+
+def _spread_bursts(rows, first, stop):
+    """Estimate display times only. End each burst at its last host timestamp.
+
+    One delayed read can be followed a few ms later by the rest of the same
+    backlog. Group those reads, without moving individually timed streams.
+    There is no earlier anchor for the first block after a gap.
+    """
+    start = rows[first][0]
+    while first+1 < stop and rows[first+1][0] == start:
+        first += 1
+    times, values = [start], [rows[first][2]]
+    i = first+1
+    while i < stop:
+        t = rows[i][0]
+        end = i+1
+        if end < stop and rows[end][0] == t:
+            while end < stop and rows[end][0]-t <= BURST_S:
+                end += 1
+        last = rows[end-1][0]
+        step = (last-start)/(end-i)
+        for j in range(i, end):
+            # Do not display a measurement later than its actual receipt.
+            times.append(min(rows[j][0], last-(end-1-j)*step))
+            values.append(rows[j][2])
+        start, i = last, end
+    return times, values
+
+
+def _local_mean(times, values):
+    """Centered time window, linear cost, no assumed device sample rate."""
+    lo = hi = 0
+    total = 0.
+    out = []
+    for t in times:
+        while hi < len(times) and times[hi] <= t+MEAN_RADIUS_S:
+            total += values[hi]
+            hi += 1
+        while times[lo] < t-MEAN_RADIUS_S:
+            total -= values[lo]
+            lo += 1
+        if not math.isfinite(total):
+            return values
+        out.append(total/(hi-lo))
+    return out
+
+
+def breathing_trace(rows, start, end, width):
+    """Input 2 only. Smooth before screen reduction and never filter across gaps.
+
+    Include context outside the viewport in rows so zooming or scrolling
+    does not move the first/last visible peak. Never change source rows.
+    """
+    lines = []
+    first = 0
+    for stop in range(1, len(rows)+1):
+        if stop < len(rows) and 0 <= rows[stop][0]-rows[stop-1][0] <= GAP_S:
+            continue
+        times, values = _spread_bursts(rows, first, stop)
+        first = stop
+        # Two light, centered passes soften steps without a fixed one-sided lag.
+        values = _local_mean(times, _local_mean(times, values))
+        visible = [(t, y) for t, y in zip(times, values) if start <= t <= end]
+        if visible:
+            # Limit expensive antialiased vertices on long windows and high DPI.
+            stride = max(1, len(visible)//max(1, 2*width))
+            lines.append(visible[:-1:stride] + visible[-1:])
+    return lines
+
+
+def received_rate(rows):
+    """Mean complete rows per second, excluding the unbounded first read."""
+    if not rows or rows[-1][0]-rows[0][0] < 1:
+        return None
+    i = 1
+    while rows[i][0] == rows[0][0]:
+        i += 1
+    return (len(rows)-i)/(rows[-1][0]-rows[0][0])
+
+
 def _bucket(segment, rows, begin, stop):
     """Keep endpoints and each input's extrema in original sample order."""
     if stop - begin <= 2:
@@ -44,7 +128,7 @@ def compact(rows, start, end, width) -> list[list[tuple]]:
     previous = rows[0][0]
     if len(rows) <= max(8, width * 2):
         for i, row in enumerate(rows):
-            if row[0] - previous > .5:
+            if row[0] - previous > GAP_S:
                 segments.append(rows[begin:i])
                 begin = i
             previous = row[0]
@@ -57,7 +141,7 @@ def compact(rows, start, end, width) -> list[list[tuple]]:
     for i, row in enumerate(rows):
         t = row[0]
         column = min(width - 1, int((t - start) * scale))
-        gap = t - previous > .5
+        gap = t - previous > GAP_S
         if column != pixel or gap:
             _bucket(current, rows, begin, i)
             if gap:

@@ -10,7 +10,7 @@ from qt_compat import C, G, W, event_point
 from monitor_ui import (Monitor, INK, MUTED, PAPER, LINE, BLUE, RED, AMBER, TEAL,
                         TRACES, NEUTRAL, AIR, ODOR, WHITE, GREEN, YELLOW, RATING, FAIL,
                         phase_tone, text, dot, badge, face, rounded, icon)
-from signal_math import compact, ticks, auto_limits
+from signal_math import GAP_S, MEAN_RADIUS_S, auto_limits, breathing_trace, compact, received_rate, ticks
 
 WINDOWS = (2, 5, 10, 15, 20, 30, 45, 60, 90, 120)
 PHASE_LABELS = {
@@ -85,6 +85,21 @@ def find_at(events, timestamp):
     return next((e for e in reversed(events) if e["session_s"] <= timestamp), None)
 
 
+def trace_point(lines, stamp, inspecting):
+    """Find a point on the displayed line, keeping the cursor out of gaps."""
+    for line in reversed(lines):
+        if stamp < line[0][0]:
+            continue
+        if stamp > line[-1][0]:
+            return line[-1] if not inspecting and stamp-line[-1][0] <= GAP_S else None
+        idx = bisect_right(line, (stamp, math.inf))
+        t, v = line[idx-1]
+        if t == stamp or idx == len(line):
+            return t, v
+        t1, v1 = line[idx]
+        return stamp, v+(v1-v)*(stamp-t)/(t1-t)
+
+
 def guides(events, first, x_at):
     """One guide per group of adjacent pixels. Failures take priority."""
     previous = None
@@ -131,6 +146,7 @@ class SignalWindow(Monitor):
         self.cursor = self.drag = self.frozen = self.selected_time = None
         self.selected_event = None
         self.display_sample = None
+        self._breath = self._reading2 = self._rate = None
         self._cache_key = self._log_key = None
         self._cache = None
         self._start = self._now = 0.
@@ -156,6 +172,14 @@ class SignalWindow(Monitor):
         self.longer = self.button("+", "延长时间窗，缩小横轴", lambda: self.scale_time(1))
         self.pause = self.button("冻结", "冻结画面，可拖动回看。采集和标记继续写入。", self.toggle_freeze, toggle=True)
         self.events_button = self.button("标记", "逐条查看时间窗中的阶段与阀门指令，点击可定位", self.show_events, toggle=True)
+        self.all_inputs = self.button("显示三路", "切换输入 2 单独放大或三路同看。显示选择不影响采集。",
+                                      self.layout_controls, toggle=True)
+        self.invert = self.button("反向", "上下翻转输入 2 的纵轴。吸气时原始值减小的传感器请开启。",
+                                  self.layout_controls, toggle=True)
+        self.smooth = self.button("平滑", "仅调整输入 2 的显示。按接收批次估算点间时间并平滑，关闭可看原始值和接收时刻。",
+                                  self.layout_controls, toggle=True)
+        self.invert.setChecked(True)
+        self.smooth.setChecked(True)
         self.controls = []
         for i in range(3):
             self.controls.append((
@@ -190,8 +214,10 @@ class SignalWindow(Monitor):
     def layout_controls(self):
         w, h = self.width(), self.height()
         self.tiny = h < 318
-        self.bar = 38 if self.tiny else 46
-        self.lane = 20 if self.tiny else 25
+        self.wrapped = w < 770
+        self.head = 34 if self.wrapped else (38 if self.tiny else 46)
+        self.bar = self.head + (34 if self.wrapped else 0)
+        self.lane = (17 if self.wrapped else 20) if self.tiny else 25
         self.left = 118 if w < 630 else 139
         self.top = self.bar + self.lane*2 + 5
         self.bottom = h - (46 if self.tiny else 56)
@@ -199,8 +225,19 @@ class SignalWindow(Monitor):
         self.overlay = bool(self.panel and w < 690)
         self.right = w - (0 if self.overlay else self.panel) - 14
         self.span = self.right-self.left
-        self._bands = [round(self.top + i*(self.bottom-self.top)/3) for i in range(4)]
-        y = (self.bar-28)//2
+        if self.all_inputs.isChecked():
+            self.channels = (0, 1, 2)
+            self._bands = [round(self.top + i*(self.bottom-self.top)/3) for i in range(4)]
+        else:
+            self.channels = (1,)
+            self._bands = [self.top, self.top, self.bottom, self.bottom]
+        self.time_label = w >= 880 or self.wrapped and w >= 500
+        self.tools_left = w-87 if self.wrapped else w-503-(54 if self.time_label else 0)
+        self.all_inputs.setGeometry(self.tools_left, (self.head-28)//2, 76, 28)
+        y = self.bar-32 if self.wrapped else (self.bar-28)//2
+        x = 52 if self.wrapped else self.tools_left+131
+        self.invert.setGeometry(x, y, 48, 28)
+        self.smooth.setGeometry(x+53, y, 48, 28)
         self.events_button.setGeometry(w-70, y, 59, 28)
         self.pause.setGeometry(w-137, y, 61, 28)
         self.longer.setGeometry(w-178, y, 27, 28)
@@ -208,6 +245,10 @@ class SignalWindow(Monitor):
         self.shorter.setEnabled(self.seconds != WINDOWS[0])
         self.longer.setEnabled(self.seconds != WINDOWS[-1])
         for i, (less, auto, more) in enumerate(self.controls):
+            for button in (less, auto, more):
+                button.setVisible(i in self.channels)
+            if i not in self.channels:
+                continue
             height = self._bands[i+1]-self._bands[i]
             bh = min(21, max(15, height//3))
             y = self._bands[i+1] - bh - max(2, (height-bh-32)//3)
@@ -307,14 +348,21 @@ class SignalWindow(Monitor):
         self.update()
 
     def channel_at(self, y):
-        for i in range(3):
+        for i in self.channels:
             if self._bands[i] <= y < self._bands[i+1]:
                 return i
+
+    def inverted(self, index):
+        return index == 1 and self.invert.isChecked()
 
     def axis_tip(self, index):
         low, high = self.ranges[index]
         value = self.display_sample[index+1] if self.display_sample is not None else "–"
-        return f"输入 {index+1}    读数 {value}\n上限 {high}\n下限 {low}"
+        if index == 1 and self.smooth.isChecked():
+            shown = self._reading2[1] if self._reading2 is not None else "–"
+            raw = f"{self.display_sample[0]:.6f} s    {value}" if self.display_sample else "–"
+            return f"输入 2    平滑值 {shown}（波形时间为估算）\n最近接收记录 {raw}\n最大刻度 {high}\n最小刻度 {low}"
+        return f"输入 {index+1}    读数 {value}\n最大刻度 {high}\n最小刻度 {low}"
 
     def event(self, event):
         if event.type() == C.QEvent.Type.ToolTip and event.x() < self.left:
@@ -371,6 +419,8 @@ class SignalWindow(Monitor):
             else:
                 _, initial, c, (low, high) = self.drag
                 offset = (y-initial)*(high-low)/(self._bands[c+1]-self._bands[c])
+                if self.inverted(c):
+                    offset = -offset
                 self.set_limits(c, low+offset, high+offset)
         self.cursor = x if self.left <= x <= self.right and self.bar <= y <= self.bottom+20 else None
         shape = C.Qt.CursorShape
@@ -402,27 +452,43 @@ class SignalWindow(Monitor):
                               and r["session_s"] <= self._last), key=lambda r:r["session_s"])
         self._phases = [r for r in self._marks if r["event"] == "phase"]
         self._valves = [r for r in self._marks if r["event"] == "valve"]
+        # Include the burst straddling each edge and both centered filter passes.
+        smooth = self.smooth.isChecked()
+        pad = GAP_S+2*MEAN_RADIUS_S if smooth and not simulated else 0.
+        first, last = max(0., self._start-pad), min(self._now, self._last+pad)
         if self.frozen and (not simulated or samples):
-            self._rows = [r for r in samples if self._start <= r[0] <= self._last]
+            rows = [r for r in samples if first <= r[0] <= last]
         else:
-            self._rows = list(self.source.signal_rows(self._start, self._last, self.span))
+            rows = list(self.source.signal_rows(first, last, self.span))
+        self._rows = [r for r in rows if self._start <= r[0] <= self._last] if pad else rows
         self._times = [r[0] for r in self._rows]
-        self._segments = compact(self._rows, self._start, self._stop, self.span)
-        if self._rows:
-            for i in range(3):
-                if self.manual[i] is None:
-                    lo, hi = math.inf, -math.inf
-                    for segment in self._segments:
-                        for row in segment:
-                            v = row[i+1]
-                            if v < lo:
-                                lo = v
-                            if v > hi:
-                                hi = v
+        self._rate = None if simulated else received_rate(self._rows)
+        self._segments = (compact(self._rows, self._start, self._stop, self.span)
+                          if not smooth or self.all_inputs.isChecked() else [])
+        self._breath = breathing_trace(rows, self._start, self._last, self.span) if smooth else None
+        for i in self.channels:
+            if self.manual[i] is None:
+                lo, hi = math.inf, -math.inf
+                for segment, column in self.lines(i):
+                    for row in segment:
+                        v = row[column]
+                        if v < lo:
+                            lo = v
+                        if v > hi:
+                            hi = v
+                if lo <= hi:
                     self.ranges[i] = auto_limits(lo, hi)
         self._visible = [r for r in self._marks if r["session_s"] >= self._start]
         if self.panel:
             self.refresh_log()
+
+    def lines(self, index):
+        if index == 1 and self._breath is not None:
+            for segment in self._breath:
+                yield segment, 1
+        else:
+            for segment in self._segments:
+                yield segment, index+1
 
     def refresh_log(self):
         key = self._visible
@@ -444,35 +510,36 @@ class SignalWindow(Monitor):
 
     def header(self, p):
         w = self.width()
-        icon(p, 11, (self.bar-27)//2, True)
+        icon(p, 11, (self.head-27)//2, True)
         label, tone = self.source.signal_title()
-        if w >= 550:
-            text(p, 47, 0, 84, self.bar, "呼吸监看", INK, 16, True)
-            left = 124
-        else:
-            left = 45
+        if tone == INK:
+            label = f"接收约 {self._rate:.0f} 行/秒" if self._rate else "已接收呼吸信号"
+            if self.smooth.isChecked() and self._bands[2]-self._bands[1] < 145:
+                label += " · 波形估时"
+        text(p, 47, 0, 77, self.head, "呼吸监看", INK, 16, True)
+        left = 120
+        width = min(195, self.tools_left-left-8)
         recording, color = getattr(self.source, "recording", ("", MUTED))
         if self.source.synthetic:
-            badge(p, C.QRect(left, (self.bar-22)//2, 92, 22), "模拟 · 未采集", RATING)
+            badge(p, C.QRect(left, (self.head-22)//2, 92, 22), "模拟 · 未采集", RATING)
         elif recording:
-            width = min(195, w-267-left-(52 if w > 675 else 0))
-            reading(p, left, 0, width, self.bar//2+2, recording, color, 13, True, C.Qt.AlignmentFlag.AlignLeft)
-            reading(p, left, self.bar//2, width, self.bar//2-1, label,
+            reading(p, left, 0, width, self.head//2+2, recording, color, 13, True, C.Qt.AlignmentFlag.AlignLeft)
+            reading(p, left, self.head//2, width, self.head//2-1, label,
                     RED if tone == RED else MUTED, 11, False, C.Qt.AlignmentFlag.AlignLeft)
-        elif tone == RED:
-            text(p, left, 0, w-267-left, self.bar, label, RED, 12, True)
         else:
-            text(p, left, 0, w-267-left-(52 if w > 675 else 0), self.bar, label, MUTED, 12)
-        if w > 675:
-            text(p, w-312, 0, 48, self.bar, "时间窗", MUTED, 12, False, RIGHT)
-        if w >= 860 and self._phases:
+            text(p, left, 0, width, self.head, label, RED if tone == RED else MUTED, 12, tone == RED)
+        y = self.shorter.y()
+        text(p, self.invert.x()-47, y, 42, 28, "输入 2", TEAL, 12, True, CENTER)
+        if self.time_label:
+            text(p, w-312, y, 48, 28, "时间窗", MUTED, 12, False, RIGHT)
+        if self.tools_left >= 445 and self._phases:
             phase = self._phases[-1]
             if phase.get("trial"):
                 batch = f'{phase["batch"]} 批    ' if phase.get("batch") else ""
                 total = self.source.live.get("total")
                 suffix = f" / {total}" if total else ""
-                text(p, 325, 0, w-660, self.bar, f'{batch}试次 {phase["trial"]}{suffix}', MUTED, 12, True)
-        text(p, w-229, 0, 50, self.bar, f"{self.seconds} s", INK, 13, True, CENTER)
+                text(p, 325, 0, self.tools_left-333, self.head, f'{batch}试次 {phase["trial"]}{suffix}', MUTED, 12, True)
+        text(p, w-229, y, 50, 28, f"{self.seconds} s", INK, 13, True, CENTER)
         p.fillRect(0, self.bar-1, w, 1, G.QColor(LINE))
         if self.panel:
             start = w-self.panel
@@ -534,7 +601,7 @@ class SignalWindow(Monitor):
 
     def grid(self, p):
         p.fillRect(0, self.top, self.left, self.bottom-self.top, G.QColor(PAPER))
-        for y in self._bands:
+        for y in set(self._bands):
             p.fillRect(0, y, self.right, 1, G.QColor(LINE))
         p.fillRect(self.left, self.top, 1, self.bottom-self.top, G.QColor(LINE))
         for t in ticks(self._start, self._stop, self.span):
@@ -543,16 +610,28 @@ class SignalWindow(Monitor):
             label = f"{t:.3f}".rstrip("0").rstrip(".")
             text(p, min(x-36, self.right-58), self.bottom, 72, 21, label, MUTED, 11, False, CENTER)
         text(p, 12, self.bottom, self.left-16, 21, "时间 / 秒", MUTED, 11)
-        for i, trace in enumerate(TRACES):
+        for i in self.channels:
+            trace = TRACES[i]
             y, end = self._bands[i:i+2]
             mid = (y+end)//2
             p.setPen(G.QPen(G.QColor("#D4DDED"), 1, C.Qt.PenStyle.DotLine))
             p.drawLine(self.left, mid, self.right, mid)
-            top = y+max(2, (end-y-52)//3)
+            top = y+max(0, (end-y-52)//3)
             off = 8 if self.left == 118 else 12
-            p.fillRect(off, top+3, 3, 11, G.QColor(trace))
-            text(p, off+8, top, 58, 17, f"输入 {i+1}", trace, 12, True)
+            title_h = min(17, self.controls[i][0].y()-top)
+            p.fillRect(off, top+(title_h-10)//2, 3, 10, G.QColor(trace))
+            text(p, off+8, top, 58, title_h, f"输入 {i+1}", trace, 10 if title_h < 16 else 12, True)
             low, high = self.ranges[i]
+            if self.inverted(i):
+                low, high = high, low
+            if i == 1 and end-y >= 145:
+                if self.inverted(i):
+                    text(p, off, y+6, 60, 18, "↑ 吸气", trace, 12, True)
+                    text(p, off, end-24, 60, 18, "↓ 呼气", trace, 12, True)
+                caption = "平滑 · 估时" if self.smooth.isChecked() else "原始值"
+                if self.source.synthetic:
+                    caption = "模拟波形"
+                text(p, off, top+36, 68, 16, caption, MUTED, 11)
             label_x = self.controls[i][-1].geometry().right() + 3
             for line_y, val in [(y+1,high), (end-16,low)]:
                 reading(p, label_x, line_y, self.left-label_x-4, 15, number(val, self.ranges[i]))
@@ -562,14 +641,16 @@ class SignalWindow(Monitor):
     def map_value(self, index, value):
         top, bottom = self._bands[index:index+2]
         lo, hi = self.ranges[index]
-        return top+1 + (bottom-top-2)*(hi-value)/(hi-lo)
+        distance = value-lo if self.inverted(index) else hi-value
+        return top+1 + (bottom-top-2)*distance/(hi-lo)
 
     def traces(self, p):
-        if not self._rows:
+        if not self._rows and not self._breath:
             text(p, self.left, self.top, self.span, self.bottom-self.top,
                  "此时间段无样本" if self.frozen else "等待呼吸样本", MUTED, 13, True, CENTER)
             return
-        for i, color in enumerate(TRACES):
+        for i in self.channels:
+            color = TRACES[i]
             top, bottom = self._bands[i:i+2]
             p.save()
             p.setClipRect(self.left, top+1, self.span+1, bottom-top-1)
@@ -577,13 +658,15 @@ class SignalWindow(Monitor):
             p.setPen(G.QPen(G.QColor(color), 1.55, C.Qt.PenStyle.SolidLine,
                             C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin))
             lo, hi = self.ranges[i]
+            if self.inverted(i):
+                lo, hi = hi, lo
             scale = (bottom-top-2)/(hi-lo)
             step = self.span/self.seconds
             clipped = False
-            for segment in self._segments:
+            for segment, column in self.lines(i):
                 line = G.QPolygonF()
                 for row in segment:
-                    y = top+1+(hi-row[i+1])*scale
+                    y = top+1+(hi-row[column])*scale
                     if y < top or y > bottom:
                         clipped = True
                         y = max(top-10000, min(bottom+10000,y))
@@ -627,22 +710,27 @@ class SignalWindow(Monitor):
             if idx < 0 or (idx+1 < len(self._times) and self._times[idx+1]-stamp < stamp-self._times[idx]):
                 idx += 1
             sample = self._rows[idx]
-            if abs(sample[0]-stamp) > .5:
+            if abs(sample[0]-stamp) > GAP_S:
                 sample = None
         else:
             sample = None
         self.display_sample = sample
-        for i, color in enumerate(TRACES):
+        self._reading2 = trace_point(self._breath, stamp, inspecting) if self._breath else None
+        for i in self.channels:
+            color = TRACES[i]
             top, bottom = self._bands[i:i+2]
+            point = (sample[0], sample[i+1]) if sample is not None else None
+            if i == 1 and self._breath is not None:
+                point = self._reading2
             if bottom-top >= 57:
-                value = number(sample[i+1], self.ranges[i]) if sample is not None else "–"
-                y = top + max(2, (bottom-top-52)//3) + 17
+                value = number(point[1], self.ranges[i]) if point is not None else "–"
+                y = top + max(0, (bottom-top-52)//3) + 17
                 reading(p, 8 if self.left == 118 else 12, y, 68, 17, value, INK, 12, True, C.Qt.AlignmentFlag.AlignLeft)
-            if sample is not None:
-                v = self.map_value(i, sample[i+1])
+            if point is not None:
+                v = self.map_value(i, point[1])
                 if top+3 <= v <= bottom-3:
-                    dot(p, self.x_at(sample[0]), v, "#FFFFFF", 4)
-                    dot(p, self.x_at(sample[0]), v, color, 2.75)
+                    dot(p, self.x_at(point[0]), v, "#FFFFFF", 4)
+                    dot(p, self.x_at(point[0]), v, color, 2.75)
         phase, valve = self.events_at(stamp)
         y = self.bottom+23
         h = self.height()-y
