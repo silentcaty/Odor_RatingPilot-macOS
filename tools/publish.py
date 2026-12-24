@@ -10,18 +10,19 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
-from package_lab import PROJECT, ROOT, build_package, read_version
+from package_lab import MAC, PROJECT, ROOT, build_package, read_version
+import paired
 
-sys.path.insert(0, str(ROOT / "macos"))
+sys.path.insert(0, str(ROOT / ("macos" if MAC else "windows")))
 import update
 
 
 OWNER = "silentcaty"
 REPO = f"{OWNER}/{PROJECT}"
-REPO_ID = 1508837021  # A deleted and re-created repository may have the same URL.
+REPO_ID = paired.PROJECTS[PROJECT]
 URL = f"https://github.com/{REPO}.git"
 PROFILES = {"config/profiles/demo20.json", "config/profiles/original.json"}
-ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_HOST="github.com",
+ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_HOST="github.com", QT_QPA_PLATFORM="offscreen",
            GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1")
 proxy = update.https_proxy()
 if proxy:
@@ -83,9 +84,10 @@ def build_and_test(commit, folder, name):
         config = {n for n in archive.namelist() if n.startswith("config/") and not n.endswith("/")}
         require(config == PROFILES | {"config/defaults.json"}, "源码含额外的配置或材料表。")
         archive.extractall(source)
-    # Developer-only tests stay in Git alongside the publisher, outside the macOS package.
-    run(sys.executable, "-X", "utf8", "-B", "-c", "import unittest; unittest.main(module=None)", "discover", "-s", "tools",
-        cwd=source, show=True)
+    # py2app does not provide an executable unittest.__main__.
+    discover = [sys.executable, "-X", "utf8", "-B", "-c", "import unittest; unittest.main(module=None)",
+                "discover", "-s"]
+    run(*discover, "tools", cwd=source, show=True)
     package = build_package(source, folder / name, reproducible=True)
     digest = "sha256:" + sha256(package.read_bytes()).hexdigest()
     extracted = folder / "实验室 测试"
@@ -94,9 +96,16 @@ def build_and_test(commit, folder, name):
     require(cfg["active_profile"] == "original" and cfg["batch"] == "I" and
             not any(cfg[k] for k in ("port", "execute_hardware", "mapping_confirmed", "delay_calibrated")),
             "发布包必须使用默认表、演示模式和空串口。")
-    print("正在从解压后的 macOS 包运行回归测试……", flush=True)
-    run(sys.executable, "-X", "utf8", "-B", "-c", "import unittest; unittest.main(module=None)", "discover", "-s", "tests",
-        cwd=extracted, show=True, timeout=480)
+    if MAC == (sys.platform == "darwin"):
+        print("正在从解压后的本机平台包运行完整回归测试……", flush=True)
+        run(*discover, "tests", cwd=extracted, show=True, timeout=480)
+    else:
+        print("正在跨系统核验另一端的打包、评分和演示计划。原生界面需在目标系统验证。", flush=True)
+        for pattern in ("test_package_lab.py", "test_rating_stats.py", "test_shared_*.py"):
+            run(*discover, "tests", "-p", pattern, cwd=extracted, show=True)
+        for mode in ("dimensions", "memory"):
+            run(sys.executable, "-X", "utf8", "-B", "run.py", mode, "--simulate", "--plan",
+                "--profile", "demo20", "--batch", "II", cwd=extracted)
     target = ROOT / "releases" / "github" / name
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists():
@@ -109,8 +118,7 @@ def build_and_test(commit, folder, name):
 
 
 def publish(tag, commit, package, digest, notes):
-    gh = shutil.which("gh")
-    require(gh, "请先安装 GitHub CLI 并登录。")
+    gh = shutil.which("gh") or ROOT / "archive/github-cli/bin/gh.exe"
     gh = Path(gh).resolve()
     require(gh.is_file() and gh.parent != ROOT, "请安装 GitHub CLI 并用仓库所有者账号执行 gh auth login。")
 
@@ -135,7 +143,8 @@ def publish(tag, commit, package, digest, notes):
         "main:refs/heads/main", f"refs/tags/{tag}:refs/tags/{tag}", show=True)
     if not existing:
         run(gh, "release", "create", tag, str(package), "--repo", REPO, "--verify-tag",
-            "--title", f"Odor Rating Pilot for macOS {tag}", "--notes-file", str(notes), show=True)
+            "--title", f"Odor Rating Pilot{' for macOS' if MAC else ''} {tag}",
+            "--notes-file", str(notes), show=True)
     released = api(f"repos/{REPO}/releases/latest")
     check_release(released, tag, package, digest)
     for ref, sha in (("heads/main", commit), (f"tags/{tag}", git("rev-parse", f"refs/tags/{tag}"))):
@@ -155,6 +164,9 @@ def check_release(release, tag, package, digest):
 def main():
     parser = argparse.ArgumentParser(description=f"验证已提交的 main 版本并发布到公开仓库 {REPO}。")
     parser.add_argument("--local-only", action="store_true", help="只运行测试、打包并创建本地标签")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--peer", type=Path, help="指定已独立审阅并提交的另一平台工作区")
+    group.add_argument("--paired-from", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     tag = "v" + read_version()
     commit = check_local(tag)
@@ -172,8 +184,23 @@ def main():
             git("tag", tag, commit)
         if args.local_only:
             print(f"{tag} 已完成本地验证，未连接 GitHub。")
+            return
+        if args.paired_from:
+            parent = args.paired_from.resolve(strict=True)
+            paired.check_repo(parent, paired.WIN if MAC else paired.MAC)
+            paired.check_pair(parent, ROOT, tag)
+            paired.check_remote(parent)
         else:
-            publish(tag, commit, package, digest, notes)
+            # Only the parent coordinates the pair. Re-running after an interrupted
+            # push reuses the same tag and checks already released assets.
+            peer = paired.prepare(ROOT, PROJECT, tag, folder, args.peer)
+            gh_dir = ROOT / "archive/github-cli/bin"
+            if not shutil.which("gh") and (gh_dir / "gh.exe").is_file():
+                ENV["PATH"] = str(gh_dir) + os.pathsep + ENV.get("PATH", "")
+            run(sys.executable, "-X", "utf8", "-B", "tools/publish.py", "--paired-from", str(ROOT),
+                cwd=peer, show=True, timeout=900)
+            paired.check_pair(ROOT, peer, tag)
+        publish(tag, commit, package, digest, notes)
 
 
 if __name__ == "__main__":

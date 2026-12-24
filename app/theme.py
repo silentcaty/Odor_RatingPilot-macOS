@@ -1,6 +1,6 @@
 """Visual defaults for the operator console process only."""
 
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W
 
 from monitor_ui import ui_family
 
@@ -119,7 +119,7 @@ def separator(vertical=False):
 
 
 class CountBox(W.QSpinBox):
-    """Paint the native spin targets consistently under Qt 6 style sheets."""
+    """Paint the native spin targets consistently under Qt style sheets."""
     def paintEvent(self, event):
         super().paintEvent(event)
         option = W.QStyleOptionSpinBox()

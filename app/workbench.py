@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W, MACOS, enable_high_dpi
 
 from displays import qt_display_keys
 from editor import Choice, MaterialEditor, button, confirm, row
@@ -47,9 +47,10 @@ class RespirationIndicator(C.QObject):
         super().__init__(console)
         self.console = console
         self.progress = RespirationProgress()
+        self.last_level = None
         self.folder = None
         self.pending = ""
-        self.bar = self.item = None
+        self.bar = self.item = self.tray = None
         self.timer = C.QTimer(self)
         self.timer.timeout.connect(self.refresh)
         if W.QApplication.platformName() == "cocoa":
@@ -61,6 +62,10 @@ class RespirationIndicator(C.QObject):
             except Exception as exc:
                 self.remove_item()
                 console.log.appendPlainText(f"菜单栏提示不可用，呼吸采集设置不变。{exc}")
+        elif sys.platform == "win32" and W.QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = W.QSystemTrayIcon(console)
+            self.tray.setIcon(icon("signal", "#007AFF"))
+            self.tray.show()
         self.show_text("准备采集")
 
     def remove_item(self):
@@ -100,14 +105,24 @@ class RespirationIndicator(C.QObject):
             except Exception as exc:
                 self.remove_item()
                 self.console.log.appendPlainText(f"菜单栏提示不可用，呼吸采集设置不变。{exc}")
+        if self.tray is not None:
+            self.tray.setToolTip(message)
         self.terminal("\r" + message.ljust(36))
 
     def refresh(self):
-        text, _ = self.progress.poll(self.folder)
+        text, level = self.progress.poll(self.folder)
         self.show_text(text or "等待状态")
+        if self.tray is not None and level != self.last_level:
+            self.last_level = level
+            color = {"error": "#DC2626", "ok": "#008578"}.get(self.last_level, "#D97706")
+            self.tray.setIcon(icon("signal", color))
 
     def finish(self):
         self.timer.stop()
+        if self.tray is not None:
+            self.tray.hide()
+            self.tray.deleteLater()
+            self.tray = None
         if self.folder is not None:
             self.refresh()
         self.remove_item()
@@ -343,7 +358,7 @@ class Workbench(W.QMainWindow):
         self.fullscreen.setChecked(cfg["fullscreen"])
         self.record = CheckBox("同步采集呼吸信号")
         self.port = W.QLineEdit(cfg["port"] or "")
-        self.port.setPlaceholderText("留空自动查找，或填写 /dev/cu.*")
+        self.port.setPlaceholderText("留空自动查找，或填写 /dev/cu.*" if MACOS else "留空自动查找，或填写 COM 口")
         self.hardware_checked = CheckBox("已核对瓶位、通道、空气管路和鼻端实测延迟")
         self.hardware_checked.setToolTip("也可以在开始真实实验时一次确认接管和延迟。")
 
@@ -383,7 +398,8 @@ class Workbench(W.QMainWindow):
         screen_keys = qt_display_keys(W.QApplication)
         for i, screen in enumerate(W.QApplication.screens()):
             size = screen.geometry()
-            display = f"{i+1}  {screen.name() or '显示器'}  {size.width()} × {size.height()}"
+            name = screen.name().rsplit(chr(92), 1)[-1] or '显示器'
+            display = f"{i+1}  {name}  {size.width()} × {size.height()}"
             for combo in (self.subject_screen, self.observer_screen):
                 combo.addItem(display, screen_keys[i])
         if self.subject_screen.count() > 1:
@@ -660,7 +676,8 @@ class Workbench(W.QMainWindow):
                     "双屏同时监看时，画面与波形上下分区，铺满主试屏。")
             hint += "监看波形会自动开启采集，关闭监看不影响记录。" if real else "演示波形为模拟信号。"
         if real:
-            hint += "采集时，Mac 菜单栏显示呼吸状态和有效采样点数。"
+            hint += ("采集时，Mac 菜单栏显示呼吸状态和有效采样点数。" if MACOS else
+                     "采集时，鼠标悬停在任务栏通知区域的呼吸图标上可查看有效点数。")
         self.monitor_hint.setText(hint)
         self.describe_settings()
 
@@ -742,8 +759,8 @@ class Workbench(W.QMainWindow):
                     "--participant=" + subject, "--room", self.room.currentText(),
                     "--practice" if self.practice.isChecked() else "--no-practice"]
             screens = qt_display_keys(W.QApplication)
-            if None in screens or len(set(screens)) != len(screens):
-                raise ValueError("无法区分显示器。请在 macOS 系统设置中检查扩展显示和缩放，重新打开程序。")
+            if None in screens or (len(screens) > 1 and (not all(screens) or len(set(screens)) != len(screens))):
+                raise ValueError("无法区分显示器。请检查系统扩展显示和缩放设置，重新打开程序。")
             for combo in (self.subject_screen, self.observer_screen):
                 index = combo.currentIndex()
                 if not 0 <= index < len(screens) or screens[index] != combo.currentData():
@@ -854,7 +871,8 @@ class Workbench(W.QMainWindow):
         self.tabs.setEnabled(False)
         self.sidebar.setEnabled(False)
         self.running_batch = experiment
-        W.QApplication.instance().installEventFilter(self)
+        if MACOS:
+            W.QApplication.instance().installEventFilter(self)
         self.status.setText("任务运行中，请等待结束。")
         if experiment:
             if "--execute" in args and "--record-respiration" in args:
@@ -865,7 +883,7 @@ class Workbench(W.QMainWindow):
     def eventFilter(self, target, event):
         # macOS can send Quit from the Dock even while the console is hidden.
         # Let the child finish closing valves and saving before exiting Qt.
-        if (event.type() == C.QEvent.Type.Quit and target is W.QApplication.instance()
+        if (MACOS and event.type() == C.QEvent.Type.Quit and target is W.QApplication.instance()
                 and self.process is not None):
             event.ignore()
             return True
@@ -977,6 +995,7 @@ class Workbench(W.QMainWindow):
 
 
 def main():
+    enable_high_dpi()
     app = W.QApplication(sys.argv)
     setup_theme(app)
     try:

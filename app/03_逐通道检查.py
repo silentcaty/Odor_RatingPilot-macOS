@@ -27,7 +27,7 @@ def main(argv=None):
     mode.add_argument("--simulate", dest="execute", action="store_false", help="仅演练，不连接串口、不实际等待")
     parser.set_defaults(execute=False)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--port", help="例如 /dev/cu.usbmodem1101。留空按 VID:PID 查找，省略则沿用本机配置。")
+    parser.add_argument("--port", help="例如 COM5 或 /dev/cu.usbmodem1101。留空按 VID:PID 查找，省略则沿用本机配置。")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--channel", type=int, choices=CHANNELS, help="只测试一个物理通道（1–12）")
     target.add_argument("--close-only", action="store_true", help="只执行启动全关，不打开任何通道。真机检查前请断开被试管路。")

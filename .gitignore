@@ -28,6 +28,8 @@
 !/tools/package_lab.py
 !/tools/publish.py
 !/tools/test_publish.py
+!/tools/paired.py
+!/tools/test_paired.py
 /macos/*
 !/macos/check.py
 !/macos/launch.sh

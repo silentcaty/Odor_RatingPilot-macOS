@@ -7,7 +7,7 @@ from datetime import datetime
 import time
 
 from profiles import ROOT
-from serial_ports import resolve_port
+from serial_ports import resolve_port, serial_options
 
 
 def main(argv=None):
@@ -32,7 +32,7 @@ def main(argv=None):
                 timestamp_note='Host receive times; not device sample timestamps.',
                 ports=[dict(device=p.device, description=p.description, hwid=p.hwid) for p in ports])
     device = serial.Serial(port=None, baudrate=args.baud, bytesize=8, parity='N', stopbits=1,
-                           timeout=0.05, exclusive=True, xonxoff=False, rtscts=False, dsrdtr=False)
+                           timeout=0.05, xonxoff=False, rtscts=False, dsrdtr=False, **serial_options())
     device.dtr = False
     device.rts = False
     device.port = args.port

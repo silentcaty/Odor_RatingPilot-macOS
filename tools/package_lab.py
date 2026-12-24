@@ -1,4 +1,4 @@
-"""Create a portable macOS copy without reading any experiment results."""
+"""Create a portable platform-specific copy without reading any experiment results."""
 import argparse
 import json
 from pathlib import Path
@@ -10,12 +10,16 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT = "Odor_RatingPilot-macOS"
+MAC = (ROOT / "macos" / "launch.sh").is_file()
+PROJECT = "Odor_RatingPilot-macOS" if MAC else "Odor_RatingPilot"
+EXT = "command" if MAC else "cmd"
+PLATFORM_FILES = ("macos/launch.sh", "macos/check.py", "macos/update.py") if MAC else (
+    "windows/launch.cmd", "windows/check.py", "windows/update.py")
 REQUIRED = (
     "VERSION", "run.py", "README.md", "requirements.txt", "tools/package_lab.py",
-    "01_启动程序.command", "02_环境检查.command", "03_打包到实验室.command", "04_获取新版.command",
-    "macos/launch.sh", "macos/check.py", "macos/update.py",
-    "app/workbench.py", "app/editor.py", "app/settings.py", "app/storage.py",
+    f"01_启动程序.{EXT}", f"02_环境检查.{EXT}", f"03_打包到实验室.{EXT}", f"04_获取新版.{EXT}",
+    *PLATFORM_FILES,
+    "app/qt_compat.py", "app/workbench.py", "app/editor.py", "app/settings.py", "app/storage.py",
     "app/records.py", "app/record_browser.py", "app/rating_analysis.py", "app/rating_stats.py",
     "app/experiment.py", "app/protocol.py", "app/profiles.py", "app/hardware.py", "app/serial_ports.py",
     "app/odor_page.py", "app/presentation.py", "app/rating_state.py", "app/scale_widgets.py",
@@ -171,7 +175,7 @@ def main(argv=None):
     if args.output is None and target.stem.rsplit("_", 1)[-1].isdigit():
         print("同版本迁移包已保留，本次已自动追加序号。")
     print(f"已生成并校验实验室迁移包 {target}")
-    print("请在新电脑上完整解压到可写目录，先运行 02_环境检查.command。")
+    print(f"请在新电脑上完整解压到可写目录，先运行 02_环境检查.{EXT}。")
     print("默认使用演示模式。真实实验前请重新核对串口、通道及延迟。")
 
 

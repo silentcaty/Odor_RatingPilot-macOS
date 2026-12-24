@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 
 from profiles import CHANNELS, ROOT
-from serial_ports import resolve_port
+from serial_ports import resolve_port, serial_options
 
 
 def parse_signal_row(row):
@@ -388,7 +388,8 @@ def export_plot(folder, target):
     rows = list(samples.rows)
     if not rows:
         raise RuntimeError('CSV 中没有可绘制的三通道数据。')
-    plt.rcParams.update({'font.sans-serif': ['PingFang SC', 'Heiti SC', 'Arial Unicode MS', 'DejaVu Sans'],
+    plt.rcParams.update({'font.sans-serif': ['PingFang SC', 'Heiti SC', 'Microsoft YaHei', 'SimHei',
+                                             'Arial Unicode MS', 'DejaVu Sans'],
                          'axes.unicode_minus': False, 'font.size': 10})
     fig, axes = plt.subplots(3, 1, figsize=(12, 7.5), sharex=True)
     try:
@@ -446,6 +447,8 @@ def main(argv=None):
         return export_plot(args.folder, args.export)
 
     import observer
+    from qt_compat import enable_high_dpi
+    enable_high_dpi()
     app = observer.W.QApplication.instance() or observer.W.QApplication(['Respiration'])
     observer.prepare_fonts()
     recorder = device = None
@@ -458,7 +461,7 @@ def main(argv=None):
             port = resolve_port(args.port)
             output = ROOT / '设备检查记录' / ('respiration_live_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
             device = serial.Serial(port=None, baudrate=115200, timeout=0, bytesize=8, parity='N', stopbits=1,
-                                   exclusive=True, xonxoff=False, rtscts=False, dsrdtr=False)
+                                   xonxoff=False, rtscts=False, dsrdtr=False, **serial_options())
             device.dtr = False
             device.rts = False
             device.port = port

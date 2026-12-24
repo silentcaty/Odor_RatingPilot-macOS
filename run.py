@@ -51,7 +51,7 @@ def main():
         "mirror": APP / "05_实验呼吸信号镜像.py",
         "probe": APP / "respiration_probe.py",
         "package": ROOT / "tools" / "package_lab.py",
-        "update": ROOT / "macos" / "update.py",
+        "update": ROOT / ("macos" if (ROOT / "macos").is_dir() else "windows") / "update.py",
     }
     if command in entries:
         runpy.run_path(str(entries[command]), run_name="__main__")

@@ -6,7 +6,7 @@ import io
 from datetime import datetime
 from pathlib import Path
 
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W, QAction
 
 from profiles import (BUILTIN_PROFILES, FIELDS, ROLES, activate_profile, active_profile_id, blank_profile,
                       from_materials, layout as resolve_channels, list_profiles, material_table,
@@ -325,7 +325,7 @@ class MaterialEditor(W.QWidget):
         self.notes.setPlaceholderText("可选，记录本版本的变化")
         for field in (self.name, self.notes):
             field.textChanged.connect(self.edit)
-        self.advanced = G.QAction("显示更多字段", self)
+        self.advanced = QAction("显示更多字段", self)
         self.advanced.setCheckable(True)
         self.version_label = label("材料版本", "muted")
         self.name_label = label("新版本名", "muted")

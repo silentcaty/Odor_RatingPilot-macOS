@@ -5,7 +5,7 @@ from bisect import bisect_right
 import math
 import re
 
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W, event_point
 
 from monitor_ui import (Monitor, INK, MUTED, PAPER, LINE, BLUE, RED, AMBER, TEAL,
                         TRACES, NEUTRAL, AIR, ODOR, WHITE, GREEN, YELLOW, RATING, FAIL,
@@ -325,7 +325,7 @@ class SignalWindow(Monitor):
         return super().event(event)
 
     def wheelEvent(self, event):
-        pos = event.position().toPoint()
+        pos = event_point(event)
         x, y = pos.x(), pos.y()
         delta = event.angleDelta().y()
         if not delta:
@@ -340,7 +340,7 @@ class SignalWindow(Monitor):
     def mousePressEvent(self, event):
         if event.button() != C.Qt.MouseButton.LeftButton:
             return
-        pos = event.position().toPoint()
+        pos = event_point(event)
         x, y = pos.x(), pos.y()
         channel = self.channel_at(y)
         if self.left <= x <= self.right and self.bar < y <= self.bottom+20:
@@ -349,17 +349,17 @@ class SignalWindow(Monitor):
             self.drag = ("signal", y, channel, self.ranges[channel])
 
     def mouseReleaseEvent(self, event):
-        if self.drag and self.drag[0] == "time" and abs(self.drag[1]-event.position().x()) < 3:
+        if self.drag and self.drag[0] == "time" and abs(self.drag[1]-event_point(event).x()) < 3:
             if self.frozen is None:
                 self.freeze()
             self.clear_selection()
-            self.selected_time = self.time_at(event.position().x())
+            self.selected_time = self.time_at(event_point(event).x())
             self.cursor = None
             self.update()
         self.drag = None
 
     def mouseMoveEvent(self, event):
-        pos = event.position().toPoint()
+        pos = event_point(event)
         x, y = pos.x(), pos.y()
         if self.drag:
             if self.drag[0] == "time":

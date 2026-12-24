@@ -1,7 +1,7 @@
 """Qt-only drawing primitives shared by the two non-activating monitors."""
 from functools import lru_cache
 from typing import NamedTuple
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W, font_families
 
 INK = "#202024"
 MUTED = "#64646D"
@@ -44,8 +44,9 @@ def phase_tone(key):
 
 @lru_cache(maxsize=1)
 def ui_family():
-    available = set(G.QFontDatabase.families())
-    for name in ("PingFang SC", "Heiti SC", "Noto Sans CJK SC", "Source Han Sans SC"):
+    available = font_families()
+    for name in ("PingFang SC", "Heiti SC", "Microsoft YaHei UI", "Microsoft YaHei", "微软雅黑",
+                 "Noto Sans CJK SC", "Source Han Sans SC", "Source Han Sans CN", "SimHei", "SimSun"):
         if name in available:
             return name
     return W.QApplication.font().family()

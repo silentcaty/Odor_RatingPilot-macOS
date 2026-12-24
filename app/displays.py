@@ -1,4 +1,5 @@
 """Translate Qt monitor selections before PsychoPy can fall back to screen 0."""
+import sys
 
 
 def _mac_key(display_id, rect):
@@ -100,6 +101,7 @@ def psychopy_screen(index: int, name: str = "", *, role="被试") -> int:
         if requested and isinstance(device, str) and _device_key(device) == requested:
             matches.append(i)
     if len(matches) != 1:
+        hint = "macOS 系统设置中的显示器排列和扩展模式" if sys.platform == "darwin" else "显示器连接和 Windows 扩展显示设置"
         raise ValueError(f"无法唯一匹配{role}屏幕 {name}。PsychoPy 检测到 {'、'.join(available)}。"
-                         "请检查 macOS 系统设置中的显示器排列和扩展模式，重启控制台并重新选择屏幕。")
+                         f"请检查{hint}，重启控制台并重新选择屏幕。")
     return matches[0]

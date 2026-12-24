@@ -1,6 +1,7 @@
 """Named parameter controls shared by the standalone editor and task startup."""
 from __future__ import annotations
 import json
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from protocol import load_protocol, number
@@ -74,7 +75,8 @@ def show_settings(config_path, cfg, participant=None, room="1", include_identity
         preview, real = "演示（不连接仪器）", "真实控制"
         mode_choices = [preview, real] if forced_execute is None else [real if forced_execute else preview]
         add("mode", "运行模式", real if values["execute_hardware"] else preview, choices=mode_choices)
-        add("port", "串口（留空自动查找）", values["port"] or "", tip="填写完整设备路径，例如 /dev/cu.usbmodem1101")
+        port_tip = "填写完整设备路径，例如 /dev/cu.usbmodem1101" if sys.platform == "darwin" else "例如 COM5"
+        add("port", "串口（留空自动查找）", values["port"] or "", tip=port_tip)
         add("fullscreen", "全屏呈现", bool(values["fullscreen"]))
         add("mapping_confirmed", "已核对当前批次的瓶子与通道", bool(values["mapping_confirmed"]))
         add("save_defaults", "保存参数，下次继续使用", True)

@@ -1,5 +1,5 @@
 """Participant feedback and the single, non-activating operator display."""
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W
 from monitor_ui import (Monitor, text, dot, badge, rounded, icon, face, phase_tone,
                         INK, MUTED, LINE, BLUE, TEAL, RATING, PAPER)
 from protocol import ODOR_QUESTIONS, MEMORY_KINDS, MEMORY_QUESTIONS, IRRITATION_QUESTION
@@ -124,7 +124,7 @@ class SubjectWindow(Monitor):
         status, shade = source.status()
         if right > 335:
             # In the combined dashboard the scope already shows the count.
-            recording, color = source.recording
+            recording, color = getattr(source, "recording", ("", MUTED))
             show_recording = recording and self.isWindow()
             space = min(280, max(192 if show_recording else 120, right//3))
             height = 25 if show_recording else 47

@@ -3,7 +3,7 @@ from collections import Counter
 from html import escape
 from pathlib import Path
 
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W
 
 from editor import Choice, button, row
 from rating_analysis import RatingAnalysis

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import time
 
-from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
+from qt_compat import C, G, W, enable_high_dpi
 
 from displays import qt_display_keys, qt_screen_index
 from respiration_viewer import CsvTail
@@ -270,6 +270,7 @@ def main(argv=None):
         args.signal = True
     if args.snapshot:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    enable_high_dpi()
     app = W.QApplication.instance() or W.QApplication(["Observer"])
     prepare_fonts()
     source = DemoFeed() if args.demo else SessionFeed(args.folder, bool(args.snapshot))

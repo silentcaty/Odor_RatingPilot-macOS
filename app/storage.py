@@ -1,7 +1,8 @@
-"""Atomic snapshots and non-overwriting moves on macOS."""
+"""Atomic snapshots with bounded retries and non-overwriting moves."""
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -12,6 +13,11 @@ REPLACE_DELAYS = (.02, .05, .10)
 
 def move_exclusive(source, target):
     """Atomically move a file or directory without replacing a concurrent save."""
+    if sys.platform == "win32":
+        # Win32's rename already refuses an existing destination.
+        return Path(source).rename(target)
+    if sys.platform != "darwin":
+        raise OSError("当前系统不支持安全的排他重命名。")
     # Unlike ordinary POSIX rename(), Darwin's RENAME_EXCL also rejects a
     # destination created after a caller's existence check. Never fall back to
     # a replacing rename on file systems that do not support this operation.
@@ -51,8 +57,8 @@ def atomic_write_text(path, content, *, encoding="utf-8", allow_recovery=False, 
                     staged.replace(path)
                 return path
             except OSError as exc:
-                # Do not retry name collisions, full disks or invalid destinations.
-                if not isinstance(exc, PermissionError):
+                # Retry only permissions and Windows sharing/lock conflicts.
+                if not isinstance(exc, PermissionError) and getattr(exc, "winerror", None) not in (5, 32, 33):
                     raise
                 if attempt < len(REPLACE_DELAYS):
                     time.sleep(REPLACE_DELAYS[attempt])
