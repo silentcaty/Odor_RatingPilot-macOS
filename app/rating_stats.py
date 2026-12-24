@@ -128,6 +128,8 @@ def load_ratings(records, version_id, *, simulated=False, task=None):
     """Read once per version. A task filter uses the same labels as Record.task."""
     result = Ratings(version_id, simulated, task)
     seen, participants = set(), set()
+    aliases, used_labels = {}, set()
+    runs = set()
     for record in records:
         if (not version_id or record.version_id != version_id or record.simulated != simulated
                 or (task and record.task != task) or record.folder in seen):
@@ -140,7 +142,16 @@ def load_ratings(records, version_id, *, simulated=False, task=None):
             result.skipped_runs += 1
             continue
         subject = record.participant
-        used = 0
+        identity = (subject, record.origin)
+        if identity not in aliases:
+            label, i = record.subject, 1
+            while label in used_labels:
+                i += 1
+                label = f"{record.subject} ({i})"
+            aliases[identity] = label
+            used_labels.add(label)
+        label = aliases[identity]
+        accepted = []
         for trial in data["trials"]:
             scores = _scores(trial)
             if (not scores or trial.get("participant", subject) != subject
@@ -153,11 +164,20 @@ def load_ratings(records, version_id, *, simulated=False, task=None):
                 material = _material(trial, manifest, record.batch)
             except (KeyError, ValueError):
                 continue
-            result._groups.setdefault(material, defaultdict(list))[subject].append(scores)
-            participants.add(subject)
-            used += 1
-            if trial.get("timing_pass") is False:
-                result.timing_warnings += 1
+            accepted.append((material, scores, trial.get("timing_pass") is False))
+        # A manually copied run and the synced version can co-exist. Don't
+        # discard runs with missing start times or differing ratings.
+        if record.started:
+            run = (subject, record.started, record.task, record.batch, tuple(accepted))
+            if run in runs:
+                result.skipped_runs += 1
+                continue
+            runs.add(run)
+        used = len(accepted)
+        for material, scores, warning in accepted:
+            result._groups.setdefault(material, defaultdict(list))[label].append(scores)
+            participants.add(label)
+            result.timing_warnings += int(warning)
         result.skipped_trials += len(data["trials"]) - used
         if not used:
             result.skipped_runs += 1

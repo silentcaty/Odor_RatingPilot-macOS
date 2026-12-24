@@ -5,9 +5,10 @@ from pathlib import Path
 
 from qt_compat import C, G, W
 
-from editor import Choice, button, row
+from editor import Choice, button, confirm, row
+from profiles import BUILTIN_PROFILES, DEFAULT_CONFIG, import_record_profile
 from rating_analysis import RatingAnalysis
-from records import export_index, is_version_directory, real_directories, scan, scan_real
+from records import _snapshot, export_index, is_version_directory, real_directories, scan, scan_real
 from theme import label
 
 
@@ -64,9 +65,10 @@ class RecordBrowser(W.QDialog):
         layout.setContentsMargins(23, 19, 23, 18)
         layout.setSpacing(13)
         self.analyze = button("评分分析", self.show_analysis, "primary")
+        self.sync = button("数据同步…", self.show_sync)
         layout.addLayout(row(label("实验记录", "title"), None,
                              button("切换数据目录…", self.choose_root, "quiet"),
-                             button("打开数据目录", lambda: self.open_folder(self.root)), self.analyze))
+                             button("打开数据目录", lambda: self.open_folder(self.root)), self.sync, self.analyze))
         self.path = _line("muted")
         layout.addWidget(self.path)
         self.category = Choice()
@@ -146,10 +148,12 @@ class RecordBrowser(W.QDialog):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.table.setColumnHidden(4, event.size().width() < 910)
+        self.table.setColumnWidth(1, 172 if event.size().width() >= 830 else 108)
         self.update_detail()
 
     def reload(self):
         self.path.setText(str(self.root))
+        self.sync.setVisible(self.category.currentIndex() == 0)
         try:
             self.records = scan_real(self.root) if self.category.currentIndex() == 0 else scan(self.root / "演示")
         except OSError as exc:
@@ -180,7 +184,7 @@ class RecordBrowser(W.QDialog):
                              if self.filtered else "没有匹配的记录。请检查类别、数据目录或筛选条件。")
         self.table.blockSignals(True)
         self.table.setUpdatesEnabled(False)
-        _fill(self.table, [(r.date, r.participant, self.version_titles[r.version_key], r.batch, r.task,
+        _fill(self.table, [(r.date, r.subject, self.version_titles[r.version_key], r.batch, r.task,
                             r.state + (" · 需核对" if r.notice and r.state != "待核对" else ""))
                            for r in self.filtered])
         for i, r in enumerate(self.filtered):
@@ -208,7 +212,7 @@ class RecordBrowser(W.QDialog):
             self.detail.clear()
             self.hint.setText("旧版数据仍在原文件夹，可用「切换数据目录」查看。")
             return
-        parts = [r.participant, r.version]
+        parts = [r.subject, r.version]
         if r.version_id:
             parts.append("ID  " + r.version_id)
         if r.materials:
@@ -219,7 +223,9 @@ class RecordBrowser(W.QDialog):
         hints = []
         if r.notice:
             hints.append(r.notice)
-        if r.folder_id != r.participant:
+        if r.origin:
+            hints.append("来自私有库，编号后的短码区分不同采集来源")
+        elif r.folder_id != r.participant:
             hints.append(f"文件夹为 {r.folder_id}，记录内编号为 {r.participant}")
         if r.original_batch:
             hints.append(f"材料版本由主试补录，原始批次为 {r.original_batch}")
@@ -233,6 +239,46 @@ class RecordBrowser(W.QDialog):
         version = key[0] if key else (current.version_id if current else "")
         # The record search chooses an initial version, never silently excludes subjects.
         RatingAnalysis(self.records, version, self.category.currentIndex() == 1, self.root, self).exec()
+
+    def show_sync(self):
+        if self.category.currentIndex() != 0:
+            return
+        from sync_dialog import SyncDialog
+        key = self.versions.currentData()
+        record = self.selected()
+        dialog = SyncDialog(self.root, self.records, key[0] if key else
+                            (record.version_id if record else ""), self)
+        dialog.exec()
+        version = dialog.changed_version
+        dialog.deleteLater()
+        if version:
+            self.search.clear()
+            self.reload()
+            for i in range(1, self.versions.count()):
+                if self.versions.itemData(i)[0] == version:
+                    self.versions.setCurrentIndex(i)
+                    break
+
+    def import_table(self, record, dialog):
+        if not confirm(dialog, "导入本机材料列表", f"将从记录导入整张材料表（所有批次）。\n"
+                       f"{record.version}   ·   {record.version_id}\n\n"
+                       "不会替换现有表或切换当前版本。使用前请重新核对瓶位和鼻端实测延迟。"):
+            return
+        try:
+            data, _ = _snapshot(record.folder)
+            profile = (data.get("config") or {}).get("material_profile")
+            added = import_record_profile(DEFAULT_CONFIG, profile, record.version_id)
+        except (AttributeError, OSError, ValueError, TypeError, RecursionError) as exc:
+            W.QMessageBox.warning(dialog, "未导入材料表", str(exc))
+            return
+        text = "材料表已在本机。" if not added else "已按原版本 ID 导入材料表。"
+        editor = getattr(self.parent(), "editor", None)
+        if editor and not editor.dirty:
+            editor.reload(preserve_selection=True)
+            text += "可在「味源盒与分批」选择。"
+        else:
+            text += "请先保存正在编辑的材料，重新打开程序后选择。"
+        W.QMessageBox.information(dialog, "材料列表", text)
 
     def show_materials(self):
         r = self.selected()
@@ -256,7 +302,10 @@ class RecordBrowser(W.QDialog):
         _fill(table, [(ch, bottle, code, name, concentration + unit if concentration else "")
                       for ch, bottle, code, name, concentration, unit in r.materials])
         layout.addWidget(table, 1)
-        layout.addLayout(row(None, button("关闭", dialog.accept)))
+        actions = row(None, button("关闭", dialog.accept))
+        if r.origin and r.version_id not in BUILTIN_PROFILES:
+            actions.insertWidget(0, button("导入材料表…", lambda: self.import_table(r, dialog)))
+        layout.addLayout(actions)
         dialog.exec()
 
     def open_selected(self):

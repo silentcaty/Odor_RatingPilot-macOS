@@ -21,6 +21,7 @@ REQUIRED = (
     *PLATFORM_FILES,
     "app/qt_compat.py", "app/workbench.py", "app/editor.py", "app/settings.py", "app/storage.py",
     "app/records.py", "app/record_browser.py", "app/rating_analysis.py", "app/rating_stats.py",
+    "app/auto_update.py", "app/data_remote.py", "app/data_sync.py", "app/sync_dialog.py",
     "app/experiment.py", "app/protocol.py", "app/profiles.py", "app/hardware.py", "app/serial_ports.py",
     "app/odor_page.py", "app/presentation.py", "app/rating_state.py", "app/scale_widgets.py",
     "app/respiration.py", "app/respiration_probe.py", "app/respiration_viewer.py",

@@ -305,6 +305,30 @@ def save_profile(config_path, draft):
     return profile
 
 
+def import_record_profile(config_path, snapshot, version_id):
+    """Opt in to reuse a saved layout, with its exact ID and no workstation settings."""
+    if (not isinstance(snapshot, dict) or snapshot.get("schema") != 3
+            or snapshot.get("id") != version_id or not valid_profile_id(version_id)
+            or version_id.casefold() in BUILTIN_PROFILES
+            or re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", version_id, re.I)):
+        raise ValueError("此记录没有可导入的完整自建材料表。")
+    profile = validate_profile(snapshot)
+    base = snapshot.get("based_on")
+    profile.update(id=version_id, schema=3, saved_at=_text(snapshot.get("saved_at", ""), "版本日期"),
+                   based_on=base if valid_profile_id(base) else None)
+    path = profile_path(config_path, version_id)
+    if path.parent.resolve() != path.parent.absolute() or path.is_symlink():
+        raise ValueError("材料目录含有链接，请检查保存位置。")
+    if profile_path(config_path, version_id, deleted=True).exists():
+        raise ValueError("此 ID 已在「已删除」中，请在「管理材料版本」核对并恢复。")
+    if path.exists():
+        if load_profile(config_path, version_id) != profile:
+            raise ValueError("本机已有同 ID 的不同材料表，未覆盖。请核对采集时的材料。")
+        return False
+    atomic_write_text(path, json.dumps(profile, ensure_ascii=False, indent=2) + "\n", create_only=True)
+    return True
+
+
 def activate_profile(config_path, profile_id):
     path = Path(config_path)
     profile = load_profile(path, profile_id)

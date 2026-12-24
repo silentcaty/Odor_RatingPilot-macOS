@@ -62,4 +62,10 @@ def main():
 
 
 if __name__ == "__main__":
+    action = sys.argv[1] if len(sys.argv) > 1 else "console"
+    if action in ("console", "dimensions", "memory", "observer", "settings", "check",
+                  "monitor", "mirror", "probe"):
+        sys.path.insert(0, str(APP))
+        from auto_update import launch
+        sys.exit(launch(ROOT, action == "console", main))
     sys.exit(main())

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
+import re
 
 from profiles import valid_profile_id
 
@@ -28,6 +30,18 @@ class Record:
     notice: str = ""
     original_batch: str = ""
     simulated: bool = False
+    origin: str = ""
+
+    @property
+    def subject(self):
+        """Show where an imported identifier came from, without changing its value."""
+        return f"{self.participant} · {self.origin[:8]}" if self.origin else self.participant
+
+    @property
+    def run_key(self):
+        fields = [self.version_id, self.participant, self.batch, self.task, self.started]
+        raw = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @property
     def version(self):
@@ -48,7 +62,7 @@ class Record:
 
     def matches(self, query):
         return any(query.strip().casefold() in value.casefold() for value in
-                   (self.participant, self.folder_id, self.name, self.version_id))
+                   (self.subject, self.folder_id, self.name, self.version_id))
 
 
 def _one(*values):
@@ -159,12 +173,16 @@ def read_record(folder):
         if (isinstance(assignment, dict) and assignment.get("source") == "operator"
                 and assignment.get("original_batch") in ("A", "B")):
             original_batch = assignment["original_batch"]
+        origin = data.get("sync_origin", "")
+        if origin and not re.fullmatch(r"[a-f0-9]{32}", origin):
+            raise ValueError("来源编号损坏")
         return Record(folder, _one(data.get("participant")) or folder.parent.name,
                       _one(data.get("started_at")), batch, TASKS.get(data.get("mode"), ""),
                       STATES.get(data.get("status"), "待核对"), version_id, name,
                       tuple((f"CH{n}", *materials[n]) for n in sorted(materials)), notice,
                       original_batch=original_batch,
-                      simulated=data.get("executed") is False or data.get("synthetic_responses") is True)
+                      simulated=data.get("executed") is False or data.get("synthetic_responses") is True,
+                      origin=origin or "")
     except (OSError, ValueError, TypeError, AttributeError, csv.Error, OverflowError):
         return Record(folder, folder.parent.name, notice="记录缺失、损坏或字段冲突，请打开文件夹核对")
 
@@ -206,11 +224,25 @@ def scan(directory):
 def scan_real(root):
     """Merge version folders and legacy runs, never inferring a version from a folder."""
     records = []
+    # A manual copy of a previously uploaded original has no embedded
+    # source. Sync remembers its verified site without modifying that run.
+    origins = Path(root) / ".odor-origins"
+    has_origins = origins.is_dir() and not origins.is_symlink() and origins.resolve().parent == Path(root).resolve()
     for directory in real_directories(root):
         for folder in _runs(directory):
             record = read_record(folder)
             if record.simulated:
                 continue
+            if has_origins and not record.origin:
+                marker = origins / record.run_key
+                if marker.is_file() and not marker.is_symlink():
+                    try:
+                        with marker.open("rb") as f:
+                            origin = f.read(33).decode("ascii")
+                    except (OSError, UnicodeError):
+                        origin = ""
+                    if re.fullmatch(r"[a-f0-9]{32}", origin):
+                        record.origin = origin
             if record.version_id and directory.name not in ("真实实验", record.version_id):
                 mismatch = f"目录 {directory.name} 与记录中的版本 ID 不一致"
                 record.notice = " · ".join(filter(None, (record.notice, mismatch)))
