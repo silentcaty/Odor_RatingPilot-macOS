@@ -1,16 +1,17 @@
 """Qt-only drawing primitives shared by the two non-activating monitors."""
 from functools import lru_cache
+from pathlib import Path
 from typing import NamedTuple
 from qt_compat import C, G, W, font_families
 
-INK = "#202024"
-MUTED = "#64646D"
-BLUE = "#006CDF"
+INK = "#233238"
+MUTED = "#576971"
+BLUE = "#066F86"
 TEAL = "#067656"
 RED = "#B13044"
 AMBER = "#925500"
-LINE = "#E2E2E7"
-PAPER = "#F7F7F9"
+LINE = "#DDE6EA"
+PAPER = "#F5F8F9"
 TRACES = ("#086FE1", "#00897D", "#8A4CC6")
 
 
@@ -95,7 +96,7 @@ def badge(p, rect, label, tone):
 
 
 def icon(p, x, y, signal=False):
-    rounded(p, C.QRect(x, y, 27, 27), "#E9EFFF", 7)
+    rounded(p, C.QRect(x, y, 27, 27), "#E1F4F8", 7)
     p.save()
     p.setRenderHint(G.QPainter.RenderHint.Antialiasing)
     p.setPen(G.QPen(G.QColor(BLUE), 1.75, C.Qt.PenStyle.SolidLine, C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin))
@@ -112,11 +113,37 @@ def icon(p, x, y, signal=False):
     p.restore()
 
 
+@lru_cache(maxsize=1)
+def lab_art():
+    """The original IPCAS artwork is bundled verbatim with both distributions."""
+    return G.QPixmap(str(Path(__file__).resolve().parents[1] / "docs" / "lab_logo.png"))
+
+
+@lru_cache(maxsize=1)
+def lab_icon():
+    # The title bar is only a few pixels high. Show the pictogram without the wordmark.
+    source = lab_art()
+    if source.isNull():
+        return W.QApplication.style().standardIcon(W.QStyle.StandardPixmap.SP_ComputerIcon)
+    mark = G.QPixmap(512, 512)
+    mark.fill(C.Qt.GlobalColor.transparent)
+    painter = G.QPainter(mark)
+    painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(G.QPainter.RenderHint.SmoothPixmapTransform)
+    mask = G.QPainterPath()
+    mask.addRoundedRect(C.QRectF(0, 0, 512, 512), 96, 96)
+    painter.setClipPath(mask)
+    painter.drawPixmap(mark.rect(), source, C.QRect(57, 705, 619, 619))
+    painter.end()
+    return G.QIcon(mark)
+
+
 class Monitor(W.QWidget):
     def __init__(self, source, title):
         super().__init__(None, C.Qt.WindowType.Window | C.Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(C.Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(C.Qt.FocusPolicy.NoFocus)
         self.setWindowTitle(title)
+        self.setWindowIcon(lab_icon())
         self.source = source
         self.setMinimumSize(420, 215)

@@ -10,7 +10,8 @@ from participant import read_participant
 from profiles import BUILTIN_PROFILES, DEFAULT_CONFIG, import_record_profile
 from rating_analysis import RatingAnalysis
 from records import _snapshot, export_index, flow_label, is_version_directory, real_directories, scan, scan_real
-from theme import label
+from data_sync import sync_blocker
+from theme import BLUE, CheckBox, icon, label, restyle, separator
 
 
 def _table(titles, widths):
@@ -26,7 +27,7 @@ def _table(titles, widths):
                         "QTableWidget::item:focus { padding: 0 4px; }")
     table.horizontalHeader().setDefaultAlignment(C.Qt.AlignmentFlag.AlignLeft | C.Qt.AlignmentFlag.AlignVCenter)
     table.verticalHeader().hide()
-    table.verticalHeader().setDefaultSectionSize(36)
+    table.verticalHeader().setDefaultSectionSize(42)
     for column, width in enumerate(widths):
         if width:
             table.setColumnWidth(column, width)
@@ -62,19 +63,26 @@ class RecordBrowser(W.QDialog):
         self.resize(min(1060, screen.width()-48), min(670, screen.height()-64))
         self.root = Path(root)
         self.filtered = []
+        self._scope = None
+        self.analysis_exclusions = {}
         layout = W.QVBoxLayout(self)
         layout.setContentsMargins(23, 19, 23, 18)
         layout.setSpacing(13)
         self.analyze = button("评分分析", self.show_analysis, "primary")
+        self.analyze.setIcon(icon("stats", "#ffffff"))
         self.sync = button("数据同步…", self.show_sync)
-        layout.addLayout(row(label("实验记录", "title"), None,
-                             button("切换数据目录…", self.choose_root, "quiet"),
-                             button("打开数据目录", lambda: self.open_folder(self.root)), self.sync, self.analyze))
+        self.sync.setIcon(icon("sync", BLUE))
+        directory = button("打开数据目录", lambda: self.open_folder(self.root))
+        directory.setIcon(icon("folder"))
+        layout.addLayout(row(label("实验记录", "title"), None, directory, self.sync, self.analyze))
         self.path = _line("muted")
-        layout.addWidget(self.path)
+        location = row(self.path, button("切换目录…", self.choose_root, "quiet"), None)
+        self.path.setWordWrap(False)
+        self.path.setSizePolicy(W.QSizePolicy.Policy.Preferred, W.QSizePolicy.Policy.Preferred)
+        layout.addLayout(location)
         self.category = Choice()
         self.category.addItems(["真实实验", "演示"])
-        self.category.setMinimumWidth(142)
+        self.category.setMinimumWidth(136)
         self.versions = Choice()
         self.versions.setMinimumWidth(195)
         self.versions.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -82,25 +90,42 @@ class RecordBrowser(W.QDialog):
         self.search = W.QLineEdit()
         self.search.setPlaceholderText("搜索被试编号、材料版本或 ID")
         self.search.setClearButtonEnabled(True)
-        self.search.setMinimumWidth(222)
+        self.search.setMinimumWidth(150)
+        self.search.setAccessibleName("搜索被试编号、材料版本或 ID")
         filters = row(self.category, self.versions, self.search, button("刷新", self.reload))
         filters.setStretch(1, 5)
         filters.setStretch(2, 4)
         layout.addLayout(filters)
+        layout.addWidget(separator())
         self.summary = _line("muted")
-        layout.addWidget(self.summary)
-        self.table = _table(["开始时间", "被试编号", "材料版本", "批次", "评分任务", "状态", "气流量"],
-                            [172, 108, 0, 64, 106, 128, 100])
-        self.table.horizontalHeader().setMinimumSectionSize(64)
+        self.review_only = CheckBox("只看需核对的记录")
+        self.review_only.toggled.connect(self.apply_filters)
+        totals = row(self.summary, self.review_only)
+        totals.setStretch(0, 1)
+        layout.addLayout(totals)
+        self.table = _table(["开始时间", "被试编号", "材料版本", "批次", "气流量", "完成试次", "状态", "同步条件", "评分任务"],
+                            [166, 100, 0, 56, 92, 86, 89, 112, 105])
+        self.table.setIconSize(C.QSize(10, 10))
+        self.table.setHorizontalScrollMode(W.QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.horizontalHeader().setMinimumSectionSize(50)
+        self.table.horizontalHeaderItem(5).setToolTip("已完成 / 计划试次。旧记录没有计划数时，用 — 标明。")
+        self.table.horizontalHeaderItem(7).setToolTip("按本机记录检查。符合条件仅代表可以尝试同步。")
         layout.addWidget(self.table, 1)
-        self.detail = _line()
+        self.details = W.QFrame()
+        self.details.setObjectName("details")
+        notes = W.QVBoxLayout(self.details)
+        notes.setContentsMargins(14, 10, 14, 11)
+        notes.setSpacing(5)
+        self.detail = _line("formTitle")
         self.hint = _line("muted")
-        layout.addWidget(self.detail)
-        layout.addWidget(self.hint)
+        notes.addWidget(self.detail)
+        notes.addWidget(self.hint)
+        layout.addWidget(self.details)
         self.export = button("导出清单…", self.save_index, "quiet")
         self.participant_info = button("被试信息", self.show_participant)
         self.materials = button("查看当时材料", self.show_materials)
-        self.open_run = button("打开本次文件夹", self.open_selected, "primary")
+        self.open_run = button("打开本次文件夹", self.open_selected)
+        self.open_run.setIcon(icon("folder"))
         layout.addLayout(row(self.export, None, self.participant_info, self.materials, self.open_run))
         for b in self.findChildren(W.QPushButton):
             b.setAutoDefault(False)
@@ -149,15 +174,35 @@ class RecordBrowser(W.QDialog):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.table.setColumnHidden(4, event.size().width() < 1000)
-        self.table.setColumnWidth(1, 172 if event.size().width() >= 830 else 108)
+        width = event.size().width()
+        self.table.setColumnHidden(8, width < 1080)
+        self.table.setColumnWidth(0, max(162, self.table.fontMetrics().horizontalAdvance("2026-12-30 12:30:00") + 18))
+        self.table.setColumnWidth(1, 150 if width >= 1120 else 105 if width >= 860 else 80)
+        self.table.setColumnWidth(4, 92 if width >= 860 else 82)
+        self.table.setColumnWidth(6, 92 if width >= 860 else 78)
+        self.table.setColumnWidth(7, 111 if width >= 860 else 99)
+        self.table.verticalHeader().setDefaultSectionSize(46 if width >= 880 else 39)
+        self.layout().setSpacing(9 if event.size().height() < 610 else 12)
+        self.path.setMaximumWidth(max(225, width-183))
         self.update_detail()
 
     def reload(self):
+        scope = (self.root, self.category.currentIndex())
+        same = scope == self._scope
+        previous = self.selected() if same else None
+        key_before = self.versions.currentData() if same else None
+        if not same:
+            with C.QSignalBlocker(self.review_only):
+                self.review_only.setChecked(False)
+            if self._scope and self.root != self._scope[0]:
+                self.analysis_exclusions.clear()
+        self._scope = scope
         self.path.setText(str(self.root))
+        self.path.setToolTip(escape(str(self.root)))
         self.sync.setVisible(self.category.currentIndex() == 0)
         try:
-            self.records = scan_real(self.root) if self.category.currentIndex() == 0 else scan(self.root / "演示")
+            self.records = (scan_real(self.root, inspect_sync=sync_blocker) if self.category.currentIndex() == 0
+                            else scan(self.root / "演示"))
         except OSError as exc:
             self.records = []
             W.QMessageBox.warning(self, "无法读取数据目录", str(exc))
@@ -171,32 +216,64 @@ class RecordBrowser(W.QDialog):
             title = f"{name}  ·  {key[0]}" if key[0] and name != key[0] else name
             self.versions.addItem(title, key)
             self.version_titles[key] = title if counts[name] > 1 else name
+        if key_before is not None:
+            # PyQt may use different QVariant conversions for tuples. Match by value.
+            if key_before not in names:
+                self.versions.addItem(f"{key_before[0] or key_before[1] or '原版本'}  ·  暂无记录", key_before)
+            self.versions.setCurrentIndex(next(i for i in range(1, self.versions.count())
+                                               if self.versions.itemData(i) == key_before))
         self.versions.blockSignals(False)
-        self.analyze.setEnabled(any(r.version_id for r in self.records))
-        self.analyze.setToolTip("按材料版本选择被试并比较四维评分" if self.analyze.isEnabled()
-                                else "需要有材料版本 ID 的评分记录")
-        self.apply_filters()
+        self.apply_filters(previous=previous)
 
-    def apply_filters(self):
+    def apply_filters(self, *_args, previous=None):
         key = self.versions.currentData()
         self.filtered = [r for r in self.records if (key is None or key == r.version_key)
-                         and r.matches(self.search.text())]
+                         and r.matches(self.search.text()) and (not self.review_only.isChecked() or r.needs_review)]
         done = sum(r.state == "已完成" for r in self.filtered)
-        self.summary.setText(f"{len(self.filtered)} 条记录    ·    已完成 {done} 批"
-                             if self.filtered else "没有匹配的记录。请检查类别、数据目录或筛选条件。")
+        stopped = sum(r.state == "已中止" for r in self.filtered)
+        review = sum(r.needs_review for r in self.filtered)
+        counts = [f"{len(self.filtered)} 批记录", f"{done} 批完成"]
+        if stopped:
+            counts.append(f"{stopped} 批中止")
+        if review:
+            counts.append(f"需核对 {review} 批")
+        self.summary.setText("    ·    ".join(counts) if self.filtered else "没有匹配记录，请检查筛选条件。")
         self.table.blockSignals(True)
         self.table.setUpdatesEnabled(False)
-        _fill(self.table, [(r.date, r.subject, self.version_titles[r.version_key], r.batch, r.task,
-                            r.state + (" · 需核对" if r.notice and r.state != "待核对" else ""),
-                            flow_label(r.airflow_l_min))
-                           for r in self.filtered])
+        self.table.setRowCount(0)
+        demo = self.category.currentIndex() == 1
+        self.table.setColumnHidden(7, demo)
+        _fill(self.table, [(r.date, r.subject, self.version_titles[r.version_key], r.batch,
+                            flow_label(r.airflow_l_min), r.progress,
+                            "需核对" if r.state == "待核对" else r.state,
+                            (r.sync_issue or ("符合条件" if r.version_id else "缺版本 ID")) if not demo else "",
+                            r.task) for r in self.filtered])
+        # A color dot remains legible even when Qt overrides selected text colors.
+        dots = {}
+        target = 0 if previous is None else -1
         for i, r in enumerate(self.filtered):
-            if not r.version_id:
-                self.table.item(i, 2).setForeground(G.QColor("#74747c"))
-            if r.notice or r.state == "出错":
-                self.table.item(i, 5).setForeground(G.QColor("#a14d00"))
-        if self.filtered:
-            self.table.selectRow(0)
+            if previous and r.folder == previous.folder and r.version_key == previous.version_key:
+                target = i
+            color = "#ac5900" if r.needs_review else "#106e57" if r.state == "已完成" else "#60737b"
+            if color not in dots:
+                dot = G.QPixmap(28, 28)
+                dot.fill(C.Qt.GlobalColor.transparent)
+                painter = G.QPainter(dot)
+                painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
+                painter.setPen(C.Qt.PenStyle.NoPen)
+                painter.setBrush(G.QColor(color))
+                painter.drawEllipse(2, 2, 24, 24)
+                painter.end()
+                dots[color] = G.QIcon(dot)
+            self.table.item(i, 6).setIcon(dots[color])
+            self.table.item(i, 6).setForeground(G.QColor(color))
+            self.table.item(i, 6).setToolTip(escape(r.notice or r.state))
+            if r.sync_issue or not r.version_id:
+                self.table.item(i, 7).setForeground(G.QColor("#9c520c"))
+            else:
+                self.table.item(i, 7).setToolTip("仅通过本机检查。请在「数据同步」中主动同步并核对结果。")
+        if self.filtered and target >= 0:
+            self.table.selectRow(target)
         self.table.setUpdatesEnabled(True)
         self.table.blockSignals(False)
         self.export.setEnabled(bool(self.filtered))
@@ -209,24 +286,39 @@ class RecordBrowser(W.QDialog):
 
     def update_detail(self):
         r = self.selected()
+        self.analyze.setEnabled(bool(r and r.version_id))
+        self.analyze.setToolTip("按当前材料版本选择被试并比较四维评分" if self.analyze.isEnabled()
+                                else "请先选择一条有材料版本 ID 的记录")
+        restyle(self.details, "notice" if r and r.needs_review else "details")
         self.participant_info.setEnabled(bool(r))
         self.materials.setEnabled(bool(r and r.materials))
         self.open_run.setEnabled(bool(r))
         if not r:
             self.detail.clear()
-            self.hint.setText("旧版数据仍在原文件夹，可用「切换数据目录」查看。")
+            self.hint.setText("请选择要查看的记录。" if self.filtered else "可切换目录、材料版本，或清除筛选。")
             return
         parts = [r.subject, r.version]
         if r.version_id:
             parts.append("ID  " + r.version_id)
         if r.materials:
             parts.append(f"{len(r.materials)} 种气味")
-        if self.table.isColumnHidden(4) and r.task:
+        if self.table.isColumnHidden(8) and r.task:
             parts.append(r.task)
+        if r.missing_end:
+            parts = [r.subject, f"已完成 {r.completed} 个试次", "缺少结束时间", r.version]
+        elif r.needs_review:
+            parts.append("需核对")
         self.detail.setText("   ·   ".join(parts))
         hints = []
         if r.notice:
-            hints.append(r.notice)
+            hints.append(r.notice.replace("缺少结束时间，等待", "请等待", 1) if r.missing_end else r.notice)
+        if r.sync_issue:
+            if r.missing_end:
+                hints.insert(0, "本批暂时无法同步")
+            elif r.version_id:
+                hints.append(f"暂时无法同步（{r.sync_issue}）")
+        elif r.needs_review and r.version_id and self.category.currentIndex() == 0:
+            hints.append("评分符合本机同步条件")
         if r.origin:
             hints.append("来自私有库，编号后的短码区分不同采集来源")
         elif r.folder_id != r.participant:
@@ -285,7 +377,9 @@ class RecordBrowser(W.QDialog):
     def show_analysis(self):
         key = self.versions.currentData()
         current = self.selected()
-        version = key[0] if key else (current.version_id if current else "")
+        if not current or not current.version_id:
+            return
+        version = key[0] if key else current.version_id
         # The record search chooses an initial version, never silently excludes subjects.
         RatingAnalysis(self.records, version, self.category.currentIndex() == 1, self.root, self).exec()
 
@@ -301,7 +395,9 @@ class RecordBrowser(W.QDialog):
         version = dialog.changed_version
         dialog.deleteLater()
         if version:
-            self.search.clear()
+            if self.versions.currentData() and self.versions.currentData()[0] != version:
+                self.search.clear()
+                self.review_only.setChecked(False)
             self.reload()
             for i in range(1, self.versions.count()):
                 if self.versions.itemData(i)[0] == version:

@@ -7,7 +7,7 @@ from editor import Choice, button, confirm, row
 from profiles import valid_profile_id
 from theme import label, separator
 from data_remote import DataRemote, RemoteError
-from data_sync import eligible, sync_version
+from data_sync import sync_blocker, sync_version
 from records import scan_real
 
 
@@ -122,10 +122,17 @@ class SyncDialog(W.QDialog):
     def show_versions(self, records, online, selected):
         self.local = Counter()
         self.names = {}
+        self.blocked = {}
         for record in records:
-            if eligible(record):
-                self.local[record.version_id] += 1
-                self.names.setdefault(record.version_id, record.version)
+            key = record.version_id
+            if not valid_profile_id(key) or record.simulated:
+                continue
+            self.names.setdefault(key, record.version)
+            issue = sync_blocker(record)
+            if issue:
+                self.blocked.setdefault(key, Counter())[issue] += 1
+            else:
+                self.local[key] += 1
         self.cloud = {}
         for item in online:
             key = item["id"]
@@ -147,7 +154,12 @@ class SyncDialog(W.QDialog):
         local = self.local[key]
         online = self.cloud.get(key, 0)
         remote = f"私有库 {online} 条" if self.remote else "私有库未连接"
-        self.counts.setText(f"本机可同步 {local} 条     ·     {remote}" if key else "暂无可同步的实验记录")
+        reasons = "、".join(f"{n} 批{reason}" for reason, n in self.blocked.get(key, {}).items())
+        summary = f"本机可同步 {local} 条    ·    {remote}"
+        if reasons:
+            summary += f"\n暂不上传　{reasons}"
+        self.counts.setWordWrap(True)
+        self.counts.setText(summary if key else "暂无可同步的实验记录")
         title, explanation = {
             "both": ("开始同步", "上传本机新增记录，再下载其他电脑的记录，自动去重。"),
             "upload": ("上传数据", "将此版本新增的记录存入私有库，供团队使用。"),

@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from release_profiles import RELEASE_PROFILES
 from storage import atomic_write_text, move_exclusive
 
 
@@ -22,7 +23,7 @@ CONFIG_FIELDS = {
     "active_profile", "batch", "fullscreen", "window_size", "white_s", "yellow_s", "green_s",
     "delay_ms", "inter_trial_s", "question_gap_s", "response_timeout_s", "rest_every",
     "rest_s", "repeats", "randomize", "seed_salt", "timing_tolerance_s",
-    "include_irritation", "grouping_draft",
+    "include_irritation", "grouping_draft", "reverse_order",
 }
 CHANNELS = range(1, 13)
 SLOTS = range(1, 7)
@@ -305,6 +306,56 @@ def save_profile(config_path, draft):
     return profile
 
 
+def _release_profile(key):
+    """Rebuild only the approved rows, without private notes or source history."""
+    spec = RELEASE_PROFILES[key]
+    profile = from_materials([dict(odor_id=code, operator_label=label, concentration=dose)
+                              for code, label, dose in spec["rows"]])
+    profile.update(id=key, schema=3, name=spec["name"], saved_at=spec["saved_at"], based_on=None)
+    return profile
+
+
+def is_release_profile(profile):
+    key = profile["id"]
+    if key not in RELEASE_PROFILES:
+        return False
+    expected = _release_profile(key)
+    return all(profile.get(k) == expected[k] for k in ("schema", "name", "saved_at", "boxes", "batches"))
+
+
+def release_omitted(config_path, key):
+    # 03 carries only a skip marker for a deleted public list, never the bin.
+    return (os.path.lexists(profile_path(config_path, key, deleted=True))
+            or os.path.lexists(_profile_folder(config_path, False) / (".skip-" + key)))
+
+
+def install_release_profiles(config_path=DEFAULT_CONFIG):
+    """Add missing public lists on launch, including upgrades with an existing config."""
+    errors = []
+    for key in RELEASE_PROFILES:
+        try:
+            if os.path.lexists(profile_path(config_path, key)):
+                continue
+            deleted = profile_path(config_path, key, deleted=True)
+            if os.path.lexists(deleted):
+                continue
+            if release_omitted(config_path, key):
+                # A migration package can carry an opt-out marker. Make
+                # the public layout restorable without copying a private bin.
+                if deleted.parent.resolve() != deleted.parent.absolute():
+                    raise ValueError("已删除目录含有链接，请核对路径。")
+                atomic_write_text(deleted, json.dumps(_release_profile(key), ensure_ascii=False,
+                                                      indent=2) + "\n", create_only=True)
+                continue
+            import_record_profile(config_path, _release_profile(key), key)
+        except FileExistsError:
+            # Another console may have installed it in the meantime.
+            pass
+        except (ValueError, OSError) as exc:
+            errors.append(f'{RELEASE_PROFILES[key]["name"]}  {exc}')
+    return errors
+
+
 def import_record_profile(config_path, snapshot, version_id):
     """Opt in to reuse a saved layout, with its exact ID and no workstation settings."""
     if (not isinstance(snapshot, dict) or snapshot.get("schema") != 3
@@ -322,7 +373,10 @@ def import_record_profile(config_path, snapshot, version_id):
     if profile_path(config_path, version_id, deleted=True).exists():
         raise ValueError("此 ID 已在「已删除」中，请在「管理材料版本」核对并恢复。")
     if path.exists():
-        if load_profile(config_path, version_id) != profile:
+        local = load_profile(config_path, version_id)
+        # An original snapshot may retain its private version note and parent ID.
+        # Only accept that difference when both match the published layout in full.
+        if local != profile and not (is_release_profile(local) and is_release_profile(profile)):
             raise ValueError("本机已有同 ID 的不同材料表，未覆盖。请核对采集时的材料。")
         return False
     atomic_write_text(path, json.dumps(profile, ensure_ascii=False, indent=2) + "\n", create_only=True)

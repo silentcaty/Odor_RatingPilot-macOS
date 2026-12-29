@@ -13,9 +13,12 @@ def main():
     local = command in ("dimensions", "memory", "settings", "check") and not any(
         arg in ("--config", "-h", "--help") or arg.startswith("--config=") for arg in sys.argv[1:])
     if local or command in ("console", "list"):
-        from profiles import ensure_local_config
+        from profiles import ensure_local_config, install_release_profiles
         try:
             ensure_local_config()
+            if command in ("console", "list"):
+                for reason in install_release_profiles():
+                    print(f"未能添加随附材料表，请检查材料目录。{reason}", file=sys.stderr)
         except (OSError, ValueError) as exc:
             print(f"无法初始化本机配置，请检查 config/defaults.json 和目录写入权限。{exc}", file=sys.stderr)
             return 1

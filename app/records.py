@@ -46,6 +46,20 @@ class Record:
     simulated: bool = False
     origin: str = ""
     airflow_l_min: float = None
+    completed: int = 0
+    planned: int = 0
+    missing_end: bool = False
+    sync_issue: str = ""
+    warning: bool = False
+
+    @property
+    def progress(self):
+        return f"{self.completed} / {self.planned}" if self.planned else f"{self.completed} / —"
+
+    @property
+    def needs_review(self):
+        return (self.state in ("出错", "待核对", "未完成") or bool(self.sync_issue)
+                or not self.version_id or self.warning)
 
     @property
     def subject(self):
@@ -160,7 +174,28 @@ def _partial_notice(data):
     return detail
 
 
-def read_record(folder):
+def _quality_notes(data, trials):
+    signal = data.get("respiration") or {}
+    if data.get("annotation_pending"):
+        yield "呼吸标注尚未完成，若程序已退出请核对原始信号与事件表"
+    elif data.get("annotation_error"):
+        yield "呼吸标注导出失败，请核对原始信号与事件表"
+    if (data.get("respiration_stop_error") or (isinstance(signal, dict) and
+            (signal.get("error") or signal.get("state") == "error"))):
+        yield "呼吸采集异常，请核对原始信号"
+    elif data.get("annotated_samples") == 0 or (isinstance(signal, dict)
+            and signal.get("valid_samples") == 0 and data.get("ended_at")):
+        yield "未采集到有效呼吸信号"
+    if data.get("valve_marker_errors"):
+        yield "阀门标记不完整"
+    if data.get("monitor_warning"):
+        yield "监看出现异常，请核对本次事件记录"
+    count = sum(t.get("timing_pass") is False for t in trials)
+    if count:
+        yield f"{count} 个试次的时序需复核"
+
+
+def read_record(folder, *, inspect_sync=None):
     """One row per run, including failures with zero trials and old unversioned runs."""
     folder = Path(folder)
     try:
@@ -184,7 +219,19 @@ def read_record(folder):
             if materials.setdefault(number, fields) != fields:
                 raise ValueError("同一通道的材料不一致")
         exit_note = "退出设备时有警告，请核对" if data.get("shutdown_error") else ""
-        notice = " · ".join(filter(None, (_partial_notice(data), _startup_notice(data), exit_note, notice)))
+        trials = data.get("trials") or []
+        done = sum(t.get("status") == "completed" and not (t.get("practice") or t.get("is_practice"))
+                   for t in trials)
+        order = data.get("trial_order")
+        planned = len(order) if isinstance(order, list) else 0
+        if not planned and data.get("status") == "completed":
+            planned = len(trials)
+        missing_end = (data.get("protocol_version") == "odor_screening_v3"
+                       and data.get("status") in ("completed", "error", "aborted")
+                       and not data.get("ended_at"))
+        end_note = "缺少结束时间，等待收尾后刷新。若程序已退出，请核对末次评分与事件表" if missing_end else ""
+        warnings = [end_note, _startup_notice(data), exit_note, notice, *_quality_notes(data, trials)]
+        notice = " · ".join(filter(None, [_partial_notice(data), *warnings]))
         assignment = data.get("material_assignment")
         original_batch = ""
         if (isinstance(assignment, dict) and assignment.get("source") == "operator"
@@ -199,7 +246,10 @@ def read_record(folder):
                       tuple((f"CH{n}", *materials[n]) for n in sorted(materials)), notice,
                       original_batch=original_batch,
                       simulated=data.get("executed") is False or data.get("synthetic_responses") is True,
-                      origin=origin or "")
+                      origin=origin or "", completed=done, planned=planned, missing_end=missing_end,
+                      warning=any(warnings))
+        if missing_end and record.state == "已完成":
+            record.state = "待核对"
         flow = data.get("airflow_l_min", cfg.get("airflow_l_min"))
         # A privately synced supplement never changes an existing session snapshot.
         supplement = folder / FLOW_NOTE
@@ -214,9 +264,12 @@ def read_record(folder):
         if valid_flow(flow):
             record.airflow_l_min = flow
         elif flow is not None:
+            record.warning = True
             record.notice = " · ".join(filter(None, (record.notice, "气流量无效，请核对")))
+        if inspect_sync and not record.simulated:
+            record.sync_issue = inspect_sync(record, data)
         return record
-    except (OSError, ValueError, TypeError, AttributeError, csv.Error, OverflowError):
+    except (OSError, ValueError, TypeError, AttributeError, csv.Error, OverflowError, RecursionError):
         return Record(folder, folder.parent.name, notice="记录缺失、损坏或字段冲突，请打开文件夹核对")
 
 
@@ -289,8 +342,24 @@ def matches_version(path, key):
 
 
 def is_version_directory(path):
-    return (path.name not in ("演示", "自动界面检查") and path.is_dir() and not _linked(path)
-            and (valid_profile_id(path.name) or bool(_marked_version(path))) and any(_runs(path)))
+    if (path.name in ("演示", "自动界面检查") or path.name.startswith(".")
+            or not path.is_dir() or _linked(path)):
+        return False
+    if valid_profile_id(path.name) or _marked_version(path):
+        return any(_runs(path))
+    # A visible-only copy may have lost .odor-version. Only discover the
+    # generated layout. Identity always comes from a real run, never the date.
+    if not re.fullmatch(r".+_\d{4}-\d\d-\d\d(?: \(\d+\))?", path.name):
+        return False
+    for folder in _runs(path):
+        try:
+            data, _ = _snapshot(folder)
+            if (data.get("executed") is True and not data.get("synthetic_responses")
+                    and valid_profile_id(read_record(folder).version_id)):
+                return True
+        except (OSError, ValueError, csv.Error, RecursionError):
+            continue
+    return False
 
 
 def real_directories(root):
@@ -308,7 +377,7 @@ def scan(directory):
     return _newest(read_record(folder) for folder in _runs(Path(directory)))
 
 
-def scan_real(root):
+def scan_real(root, *, inspect_sync=None):
     """Merge version folders and legacy runs, never inferring a version from a folder."""
     records = []
     # A manual copy of a previously uploaded original has no embedded
@@ -317,7 +386,7 @@ def scan_real(root):
     has_origins = origins.is_dir() and not origins.is_symlink() and origins.resolve().parent == Path(root).resolve()
     for directory in real_directories(root):
         for folder in _runs(directory):
-            record = read_record(folder)
+            record = read_record(folder, inspect_sync=inspect_sync)
             if record.simulated:
                 continue
             if has_origins and not record.origin:
@@ -331,7 +400,11 @@ def scan_real(root):
                     if re.fullmatch(r"[a-f0-9]{32}", origin):
                         record.origin = origin
             if record.version_id and not matches_version(directory, record.version_id):
-                mismatch = f"目录 {directory.name} 与记录中的版本 ID 不一致"
+                if not valid_profile_id(directory.name) and not _marked_version(directory):
+                    mismatch = "缺少版本标记，请从原机完整复制含 .odor-version 的文件夹，或在原机同步"
+                else:
+                    mismatch = f"目录 {directory.name} 与记录中的版本 ID 不一致"
+                record.warning = True
                 record.notice = " · ".join(filter(None, (record.notice, mismatch)))
             records.append(record)
     return _newest(records)

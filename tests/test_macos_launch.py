@@ -31,7 +31,7 @@ class PortableEntryTests(unittest.TestCase):
     def copy_clean_checkout(self):
         config = self.root / "config/config.json"
         config.unlink()
-        for path in ("run.py", "app/profiles.py", "app/storage.py", "app/protocol.py", "app/serial_ports.py",
+        for path in ("run.py", "app/profiles.py", "app/release_profiles.py", "app/storage.py", "app/protocol.py", "app/serial_ports.py",
                      "config/defaults.json", "config/profiles/original.json", "config/profiles/demo20.json"):
             shutil.copyfile(ROOT/path, self.root/path)
         return config
@@ -49,6 +49,7 @@ class PortableEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("* original", result.stdout)
         self.assertIn("demo20", result.stdout)
+        self.assertIn("预实验 V1.0", result.stdout)
         saved = json.loads(config.read_bytes())
         self.assertEqual(saved, json.loads((self.root/"config/defaults.json").read_bytes()))
         self.assertEqual((saved["active_profile"], saved["batch"]), ("original", "I"))

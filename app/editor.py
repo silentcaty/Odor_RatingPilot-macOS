@@ -10,7 +10,7 @@ from qt_compat import C, G, W, QAction
 
 from profiles import (BUILTIN_PROFILES, FIELDS, ROLES, activate_profile, active_profile_id, blank_profile,
                       from_materials, layout as resolve_channels, list_profiles, material_table,
-                      materials, move_profile, save_profile)
+                      is_release_profile, materials, move_profile, save_profile)
 from storage import atomic_write_text
 from theme import CheckBox, CountBox, label
 
@@ -42,11 +42,11 @@ def row(*widgets):
     return layout
 
 
-def confirm(owner, title, message):
+def confirm(owner, title, message, *, accept_text="确认", cancel_text="取消"):
     box = W.QMessageBox(W.QMessageBox.Icon.Question, title, message, parent=owner)
     box.setTextFormat(C.Qt.TextFormat.PlainText)
-    yes = box.addButton("确认", W.QMessageBox.ButtonRole.AcceptRole)
-    cancel = box.addButton("取消", W.QMessageBox.ButtonRole.RejectRole)
+    yes = box.addButton(accept_text, W.QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton(cancel_text, W.QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(cancel)
     box.exec()
     return box.clickedButton() == yes
@@ -67,7 +67,7 @@ class Choice(W.QComboBox):
         painter.drawComplexControl(W.QStyle.ComplexControl.CC_ComboBox, option)
         painter.drawControl(W.QStyle.ControlElement.CE_ComboBoxLabel, option)
         painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
-        shade = "#526988" if self.isEnabled() else "#97a5bb"
+        shade = "#526b74" if self.isEnabled() else "#97a5bb"
         painter.setPen(G.QPen(G.QColor(shade), 1.6, C.Qt.PenStyle.SolidLine,
                               C.Qt.PenCapStyle.RoundCap, C.Qt.PenJoinStyle.RoundJoin))
         x, y = self.width()-16, self.height()/2
@@ -230,7 +230,7 @@ class ProfileManager(W.QDialog):
             hint = "恢复后保留原名称和版本 ID。" if self.profiles else "暂无已删除版本。"
         else:
             self.profiles = list(self.editor.profiles.values())
-            hint = "只能删除自建表。删除后可恢复，实验数据会保留。"
+            hint = "随附表和自建表可删除、恢复。只影响本机，实验记录会保留。"
         self.hint.setText(hint)
         self.remove.setVisible(not deleted)
         self.use.setVisible(not deleted)
@@ -239,7 +239,8 @@ class ProfileManager(W.QDialog):
             self.table.setRowCount(0)
             self.table.setRowCount(len(self.profiles))
             for i, profile in enumerate(self.profiles):
-                kind = "内置" if profile["id"].casefold() in BUILTIN_PROFILES else "自建"
+                kind = ("内置" if profile["id"].casefold() in BUILTIN_PROFILES else
+                        "随附" if is_release_profile(profile) else "自建")
                 when = profile["saved_at"][:16].replace("T", " ") or "—"
                 values = (profile["name"], kind, len(materials(profile)), when, profile["id"])
                 for col, value in enumerate(values):
@@ -524,7 +525,7 @@ class MaterialEditor(W.QWidget):
                     label = f'{slot["material_number"]}    {slot["operator_label"] or "待填写"}    {concentration(slot)}'
                     item = W.QTableWidgetItem(label.strip())
                 else:
-                    color = "#006adc" if slot["role"] == "clean_air" else "#63748d"
+                    color = "#006b82" if slot["role"] == "clean_air" else "#596d76"
                     item = display_item(ROLES[slot["role"]], index % 2, color)
                 item.setToolTip(item.text())
                 self.connections.setItem(r, col+2, item)

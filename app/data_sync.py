@@ -79,19 +79,24 @@ def _link(path):
                                      & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _prepare(record):
+def _prepare(record, data=None):
     _check_id(record.version_id)
     if (record.simulated or not record.started or not re.fullmatch(r"[IVXLCDMAB]{1,24}", record.batch)
             or any(_link(p) for p in (record.folder, record.folder.parent, record.folder.parents[1]))
             or any(_link(p) for p in record.folder.glob("session*.json"))):
         raise ValueError("不是可同步的真实实验记录。")
-    data, manifest = _read_run(record)
+    data, manifest = _read_run(record, data)
     if (data.get("status") not in ("completed", "error", "aborted")
             or data.get("started_at") != record.started
             or (data.get("protocol_version") == "odor_screening_v3" and not data.get("ended_at"))):
         raise ValueError("实验尚未结束。")
     payload = _pick(data, {"participant", "mode", "status", "started_at", "ended_at", "executed",
                            "saved_at", "protocol_version", "seed"})
+    # New captures can be shared while signal annotation is still in progress.
+    # Later signal-only writes must not change an already shared score snapshot.
+    # Legacy immutable records keep their original saved_at.
+    if "annotation_pending" in data and data.get("ended_at"):
+        payload["saved_at"] = data["ended_at"]
     payload.update(profile_id=record.version_id, profile_name=record.name, batch=record.batch)
     if record.original_batch:
         payload["material_assignment"] = dict(source="operator", original_batch=record.original_batch)
@@ -140,13 +145,29 @@ def _prepare(record):
     return record.run_key, meta, payload, raw
 
 
-def eligible(record):
-    """True only when the selected snapshot can produce a valid shared session."""
+def sync_blocker(record, data=None):
+    """Short local reason for operators. Always revalidate from disk at transfer time."""
+    if record.simulated:
+        return "演示记录"
+    if not record.version_id:
+        return "缺版本 ID"
     try:
-        _prepare(record)
-    except _INVALID + (OSError,):
-        return False
-    return True
+        if not matches_version(record.folder.parents[1], record.version_id):
+            return "核对目录"
+        if record.missing_end:
+            return "缺结束时间"
+        if record.state == "未完成":
+            return "尚未结束"
+        if not record.completed:
+            return "无完成试次"
+        _prepare(record, data)
+    except _INVALID + (OSError, IndexError):
+        return "核对记录"
+    return ""
+
+
+def eligible(record):
+    return not sync_blocker(record)
 
 
 def _origin(root):

@@ -99,7 +99,8 @@ class Session:
             except OSError:
                 pass
 
-    def save(self, valve):
+    def checkpoint(self, valve):
+        """Persist the latest answers atomically, independent of any open spreadsheets."""
         if getattr(valve, 'marker_error_count', 0):
             self.info['valve_marker_errors'] = dict(
                 count=valve.marker_error_count, last_error=valve.marker_last_error)
@@ -126,6 +127,10 @@ class Session:
                                   json.dumps(payload, ensure_ascii=False, indent=2),
                                   allow_recovery=True)
         self._remember_save("session.json", saved)
+
+    def save(self, valve):
+        """Refresh derivative tables at trial boundaries and shutdown, not on every click."""
+        self.checkpoint(valve)
         for name, rows in (("trials.csv", self.trials), ("responses.csv", self.responses),
                            ("commands.csv", valve.events)):
             try:
@@ -694,7 +699,7 @@ def main(mode, argv=None):
             show_rating_guide(ui)
             if enabled:
                 run_practice(ui, cfg, practice)
-                session.save(valve)
+                session.checkpoint(valve)
         elif enabled:
             # Legacy nonvisual protocol adapters do not implement interactive pages.
             practice["status"] = "unavailable"
@@ -706,13 +711,13 @@ def main(mode, argv=None):
             session.trials.append(current)
             timeline.trial(current)
             timeline.mark("status", "试次准备")
-            session.save(valve)
+            session.checkpoint(valve)
             ui.prepare_odor_ratings(index)
             timing = present_odor(ui, valve, odor, cfg, previous_end, record=current)
             current.update(timing)
             previous_end = timing["green_off_s"]
             current["status"] = "rating"
-            session.save(valve)
+            session.checkpoint(valve)
 
             material = {k: odor[k] for k in ("profile_id", "profile_name", "batch", "channel", "box_id", "box_name", "slot",
                         "bottle_id", "material_number",
@@ -726,7 +731,7 @@ def main(mode, argv=None):
                                                question_key=key, question=question,
                                                selected_label=options[answer["value"]-1] if answer["value"] is not None else "",
                                                **answer))
-                session.save(valve)
+                session.checkpoint(valve)
                 timeline.phase("question_gap", ui.fixation("white"))
                 ui.hold_until(ui.now()+cfg["question_gap_s"])
                 return answer["value"]
@@ -749,7 +754,7 @@ def main(mode, argv=None):
                         session.responses.append(response)
                     else:
                         session.responses[existing] = response
-                session.save(valve)
+                session.checkpoint(valve)
 
             ui.odor_ratings(index, on_change=save_odor_ratings)
             if mode == "memory":
@@ -764,7 +769,7 @@ def main(mode, argv=None):
                 current["memory_kind"] = kind
                 current["specific_memory_1_yes_0_no"] = 1 if kind == "specific" else 0 if kind in ("recognition", "none", "general") else None
                 current["any_personal_memory_1_yes_0_no"] = 1 if kind in ("specific", "general") else 0 if kind in ("recognition", "none") else None
-                session.save(valve)
+                session.checkpoint(valve)
                 if kind in ("specific", "general"):
                     ui.page(["请以刚才首先想起的那段经历为对象，回答以下问题。",
                              "请评价记忆及其情境带来的体验。"], capture="memory_detail")
@@ -781,8 +786,12 @@ def main(mode, argv=None):
                 ui.page(["请稍作休息，保持自然呼吸。"], minimum_s=cfg["rest_s"], capture="rest")
         session.info["status"] = "completed"
         # Keep clean air on the completion page; shutdown closes it on exit.
-        session.save(valve)
-        ui.page(["任务已完成，感谢您的参与。"], capture="end")
+        session.checkpoint(valve)
+        try:
+            ui.page(["任务已完成，感谢您的参与。"], capture="end")
+        except UserAbort:
+            # The last trial has already been submitted. Esc here only dismisses the page.
+            session.info["completion_page_exit"] = "escape"
         if args.smoke_test:
             ui.timeline = None  # Extra diagnostic screenshots are outside the task.
             ui.inter_odor_wait(ui.now()+.15)
@@ -858,6 +867,13 @@ def main(mode, argv=None):
                 session.info["window_close_error"] = repr(exc)
         session.info["ended_at"] = datetime.now().astimezone().isoformat()
         if session.respiration is not None and "respiration_stop_error" not in session.info:
+            # Commit the end of scoring after hardware shutdown and before the
+            # potentially long, interruptible export of the annotated signal.
+            session.info["annotation_pending"] = True
+            try:
+                session.checkpoint(valve)
+            except Exception as exc:
+                print(f"保存结束时间失败，完成标注后将重试。{exc}", file=sys.stderr, flush=True)
             try:
                 from alignment import align_samples
                 acquisition = session.respiration.status()
@@ -871,6 +887,7 @@ def main(mode, argv=None):
                 session.info["annotation_error"] = repr(exc)
                 print(f"呼吸采集警告：阶段对齐表导出失败 {exc}，请核对原始记录和 events.csv。",
                       file=sys.stderr, flush=True)
+            session.info["annotation_pending"] = False
         archived = False
         try:
             session.save(valve if valve is not None else ValveController())

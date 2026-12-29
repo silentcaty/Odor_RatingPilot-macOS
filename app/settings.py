@@ -27,11 +27,21 @@ def write_defaults(path, values):
         keys = [k for k, _ in NUMERIC_FIELDS] + ["fullscreen", "port", "repeats", "randomize"]
         if original["active_profile"] == values["active_profile"]:
             keys.append("batch")
+            if "reverse_order" in values:
+                keys.append("reverse_order")
         original.update({key: values[key] for key in keys})
         original.update(execute_hardware=False, mapping_confirmed=False, delay_calibrated=False)
     else:
         original.update({key: values[key] for key in PERSISTED_FIELDS})
     atomic_write_text(path, json.dumps(original, ensure_ascii=False, indent=2)+"\n")
+
+
+def write_starting_batch(path, profile_id, batch, reverse):
+    path = Path(path)
+    original = json.loads(path.read_text(encoding="utf-8-sig"))
+    if original.get("active_profile") == profile_id:
+        original.update(batch=batch, reverse_order=reverse)
+        atomic_write_text(path, json.dumps(original, ensure_ascii=False, indent=2)+"\n")
 
 
 def show_settings(config_path, cfg, participant=None, room="1", include_identity=True,

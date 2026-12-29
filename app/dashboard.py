@@ -200,7 +200,7 @@ class SubjectWindow(Monitor):
         for i, action in enumerate(actions[:(h-head-3)//row_h]):
             top = y+head+i*row_h
             if i == 0:
-                p.fillRect(x, top, w, row_h, G.QColor("#E3EFFF"))
+                p.fillRect(x, top, w, row_h, G.QColor("#E0F3F7"))
                 p.fillRect(x, top, 3, row_h, G.QColor(BLUE))
             else:
                 p.fillRect(x+12, top, w-24, 1, G.QColor(LINE))
@@ -224,7 +224,7 @@ class _Grip(W.QSplitterHandle):
 
     def paintEvent(self, event):
         p = G.QPainter(self)
-        p.fillRect(self.rect(), G.QColor("#F2F2F5"))
+        p.fillRect(self.rect(), G.QColor("#F1F5F6"))
         rounded(p, C.QRect((self.width()-54)//2, (self.height()-4)//2, 54, 4),
                 BLUE if self.underMouse() else "#B7B9C1", 2)
         p.end()
@@ -282,8 +282,8 @@ class Dashboard(Monitor):
             self.split.setStretchFactor(i, 1)
         self.tools = W.QWidget(subject)
         self.tools.setStyleSheet("""
-            QToolButton {color:#0868C9; border:none; border-radius:6px; padding:4px 8px;}
-            QToolButton:hover {background:#E8F1FE;}
+            QToolButton {color:#066F86; border:none; border-radius:6px; padding:4px 8px;}
+            QToolButton:hover {background:#E3F5F9;}
             QToolButton#close:hover {color:#BA3226; background:#FCE8E7;}
         """)
         buttons = W.QHBoxLayout(self.tools)

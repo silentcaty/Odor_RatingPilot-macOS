@@ -22,7 +22,8 @@ REQUIRED = (
     "app/qt_compat.py", "app/workbench.py", "app/editor.py", "app/settings.py", "app/storage.py",
     "app/records.py", "app/participant.py", "app/record_browser.py", "app/rating_analysis.py", "app/rating_stats.py",
     "app/auto_update.py", "app/data_remote.py", "app/data_sync.py", "app/sync_dialog.py",
-    "app/experiment.py", "app/protocol.py", "app/profiles.py", "app/hardware.py", "app/serial_ports.py",
+    "app/experiment.py", "app/protocol.py", "app/profiles.py", "app/release_profiles.py",
+    "app/hardware.py", "app/serial_ports.py", "docs/lab_logo.png",
     "app/odor_page.py", "app/presentation.py", "app/rating_state.py", "app/scale_widgets.py",
     "app/respiration.py", "app/respiration_probe.py", "app/respiration_viewer.py",
     "app/telemetry.py", "app/observer.py", "app/displays.py", "app/alignment.py",
@@ -74,7 +75,7 @@ def portable_config(root):
     # Import only the parsers shipped alongside this tool. Never run the copy being packed.
     sys.path.insert(0, str(ROOT / "app"))
     try:
-        from profiles import load_profile, portable_settings
+        from profiles import RELEASE_PROFILES, load_profile, portable_settings, release_omitted
         from protocol import load_protocol
     finally:
         sys.path.pop(0)
@@ -95,6 +96,9 @@ def portable_config(root):
         except ValueError as exc:
             raise ValueError(f"请检查材料版本 {path.name}。{exc}") from exc
         result[f"config/profiles/{path.stem}.json"] = content
+    for key in RELEASE_PROFILES:
+        if f"config/profiles/{key}.json" not in result and release_omitted(source, key):
+            result[f"config/profiles/.skip-{key}"] = b""
     if f"config/profiles/{config.get('active_profile')}.json" not in result:
         raise ValueError("缺少当前材料版本，请先在控制台选择已保存的版本。")
 

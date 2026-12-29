@@ -10,14 +10,40 @@ from qt_compat import C, G, W
 from editor import Choice, button, row
 from rating_stats import DIMENSIONS, export_stats, load_ratings
 from records import flow_label
-from theme import CheckBox, label
+from theme import CheckBox, icon, label, restyle, separator
+from monitor_ui import text
 
-COLORS = ("#1468D1", "#B14174", "#AE5709", "#007C73")
+COLORS = ("#06768E", "#A63E6C", "#A9510B", "#177266")
 CENTER = C.Qt.AlignmentFlag.AlignCenter
 
 
 def value_text(value):
     return "—" if value is None else f"{value:.2f}"
+
+
+class SubjectCheck(CheckBox):
+    """The entire labelled row is a check target, also controllable by keyboard."""
+    def __init__(self, subject):
+        super().__init__()
+        self.subject = subject
+        self.setToolTip(escape(subject))
+        self.setAccessibleName(subject)
+        self.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Fixed)
+        self.setStyleSheet("QCheckBox {min-height:35px; padding-left:9px; border:1px solid transparent; border-radius:8px;}"
+                           "QCheckBox:checked {background:#e7f6f9;}"
+                           "QCheckBox:hover {border:1px solid #b8dfe7;}"
+                           "QCheckBox:focus {border:1px solid #46a1b6;}")
+
+    def hitButton(self, position):
+        return self.rect().contains(position)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = G.QPainter(self)
+        color = "#006880" if self.isChecked() else "#62737b"
+        status = "已纳入" if self.isChecked() else "已排除"
+        text(p, 34, 0, self.width()-86, self.height(), self.subject, color)
+        text(p, self.width()-48, 0, 40, self.height(), status, color, 12, False, CENTER)
 
 
 class RatingCells(W.QStyledItemDelegate):
@@ -26,50 +52,57 @@ class RatingCells(W.QStyledItemDelegate):
         table = self.parent()
         col = index.column()
         detail = table.dimension >= 0
-        if col < 2 or (detail and col != 2):
+        if detail and col != 2:
             return super().paint(painter, option, index)
+        if not 0 <= index.row() < len(table.rows):
+            return
         item = table.rows[index.row()]
-        dim = table.dimension if detail else col - 2
-        mean = item.means[dim]
-        color = G.QColor(COLORS[dim])
         painter.save()
         r = option.rect
         painter.setClipRect(r)
-        painter.fillRect(r, G.QColor("#f7f9fc" if index.row() % 2 else "#ffffff"))
+        painter.fillRect(r, G.QColor("#f7fafb" if index.row() % 2 else "#ffffff"))
         painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
-        x0 = r.left()+11
-        x1 = r.right()-(11 if detail else 54)
         y = r.center().y()
+        if col == 0:
+            text(painter, r.x()+12, y-22, r.width()-18, 22, item.name, "#20353e", 15, True)
+            note = f"{item.concentration} · {item.n} 人" if item.concentration else f"{item.n} 人"
+            text(painter, r.x()+12, y+4, r.width()-18, 19, note, "#516871", 12)
+            painter.restore()
+            return
+        dim = table.dimension if detail else col - 2
+        mean = item.means[dim]
+        color = G.QColor(COLORS[dim])
+        x0, x1 = r.left()+10, r.right()-10
+
         def x(value):
             return x0+(x1-x0)*(value-1)/6
 
-        if x1-x0 >= 30:
-            painter.setPen(G.QPen(G.QColor("#dce2eb"), 2))
-            painter.drawLine(x0, y, x1, y)
-            for tick in range(1, 8):
-                painter.setPen(G.QPen(G.QColor("#aab4c2" if tick == 4 else "#dce2eb"), 1))
-                h = 7 if tick == 4 else 3
-                painter.drawLine(round(x(tick)), y-h, round(x(tick)), y+h)
-            if detail:
-                # Only stack equal ratings vertically, never move the horizontal value.
-                ink = G.QColor(color)
-                ink.setAlpha(120)
-                painter.setPen(C.Qt.PenStyle.NoPen)
-                painter.setBrush(ink)
-                for score, count in Counter(item.points[dim]).items():
-                    step = min(5, 22/max(1, count-1))
-                    for i in range(count):
-                        painter.drawEllipse(C.QPointF(x(score), y+step*(i-(count-1)/2)), 3, 3)
-            else:
-                painter.setPen(G.QPen(color, 3, C.Qt.PenStyle.SolidLine, C.Qt.PenCapStyle.RoundCap))
-                painter.drawLine(C.QPointF(x0, y), C.QPointF(x(mean), y))
-            painter.setPen(G.QPen(G.QColor("white"), 1.5))
-            painter.setBrush(color)
-            painter.drawEllipse(C.QPointF(x(mean), y), 5.5, 5.5)
         if not detail:
-            painter.setPen(color)
-            painter.drawText(r.adjusted(0, 0, -9, 0), C.Qt.AlignmentFlag.AlignRight | C.Qt.AlignmentFlag.AlignVCenter,
-                             value_text(mean))
+            text(painter, x0, y-22, x1-x0-39, 22, DIMENSIONS[dim], "#516871", 12)
+            text(painter, x1-43, y-22, 44, 22, value_text(mean), COLORS[dim], 15, True,
+                 C.Qt.AlignmentFlag.AlignRight)
+            y += 13
+            x0, x1 = x0+5, x1-5
+        painter.setPen(G.QPen(G.QColor("#dce6e9"), 2 if detail else 4,
+                              C.Qt.PenStyle.SolidLine, C.Qt.PenCapStyle.RoundCap))
+        painter.drawLine(x0, y, x1, y)
+        for tick in (range(1, 8) if detail else (4,)):
+            painter.setPen(G.QPen(G.QColor("#95aab3" if tick == 4 else "#dce2eb"), 1))
+            h = 6 if tick == 4 else 3
+            painter.drawLine(round(x(tick)), y-h, round(x(tick)), y+h)
+        if detail:
+            # Stack equal scores vertically, without shifting their horizontal values.
+            ink = G.QColor(color)
+            ink.setAlpha(120)
+            painter.setPen(C.Qt.PenStyle.NoPen)
+            painter.setBrush(ink)
+            for score, count in Counter(item.points[dim]).items():
+                step = min(5, 22/max(1, count-1))
+                for i in range(count):
+                    painter.drawEllipse(C.QPointF(x(score), y+step*(i-(count-1)/2)), 3, 3)
+        painter.setPen(G.QPen(G.QColor("white"), 1.5))
+        painter.setBrush(color)
+        painter.drawEllipse(C.QPointF(x(mean), y), 6, 6)
         painter.restore()
 
 
@@ -94,6 +127,9 @@ class RatingTable(W.QTableWidget):
         self.dimension, self.rows = dimension, rows
         self.clearContents()
         self.setRowCount(len(rows))
+        self.horizontalHeader().setVisible(dimension >= 0)
+        self.setColumnHidden(1, dimension < 0)
+        self.verticalHeader().setDefaultSectionSize(78 if dimension < 0 else 43)
         headings = list(DIMENSIONS) if dimension < 0 else [DIMENSIONS[dimension]+"分布", "均值", "标准差", "中位数"]
         self.setHorizontalHeaderLabels(["气味材料", "人数", *headings])
         for i in range(2, 6):
@@ -124,13 +160,15 @@ class RatingTable(W.QTableWidget):
 
     def fit_columns(self):
         width = self.viewport().width()
-        name = min(320, max(132, round(width*.22)))
-        remaining = width-name-55
         if self.dimension < 0:
-            size = max(105, remaining//4)
+            name = min(300, max(110, round(width*.213)))
+            remaining = width-name
+            size = max(102, remaining//4)
             widths = [size]*3 + [max(size, remaining-3*size)]
         else:
-            widths = [max(155, remaining-212), 64, 74, 74]
+            name = min(320, max(148, round(width*.28)))
+            remaining = width-name-55
+            widths = [max(120, remaining-212), 64, 74, 74]
         for i, size in enumerate((name, 55, *widths)):
             self.setColumnWidth(i, size)
 
@@ -147,6 +185,10 @@ class RatingAnalysis(W.QDialog):
         self.records, self.simulated, self.root = records, simulated, Path(root)
         self.kind = "演示" if simulated else "真实实验"
         self.checks = {}
+        self._cache = {}
+        # Scope exclusions to this browser, data root/category and immutable
+        # version ID. Never key them by display names or shortened site codes.
+        self.exclusions = getattr(parent, "analysis_exclusions", {})
         self.selected = []
         self.dimension = -1
         layout = W.QVBoxLayout(self)
@@ -154,6 +196,7 @@ class RatingAnalysis(W.QDialog):
         layout.setSpacing(12)
         self.image = button("保存图表…", self.save_image)
         self.export = button("导出统计…", self.save_csv, "primary")
+        self.export.setIcon(icon("stats", "#ffffff"))
         layout.addLayout(row(label("四维评分", "title"), label(self.kind), None, self.image, self.export))
         self.versions = Choice()
         self.versions.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -170,24 +213,34 @@ class RatingAnalysis(W.QDialog):
         self.tasks.setMinimumWidth(172)
         self.airflow = Choice()
         self.airflow.setAccessibleName("气流量筛选")
-        self.airflow.setMinimumWidth(128)
+        self.airflow.setMinimumWidth(160)
         filters = row(label("材料版本"), self.versions, self.tasks, self.airflow)
         filters.setStretch(1, 1)
         layout.addLayout(filters)
 
+        layout.addWidget(separator())
         left = W.QVBoxLayout()
-        self.count = label("", "section")
-        left.addLayout(row(self.count, None))
-        left.addLayout(row(button("全选", lambda: self.select_all(True), "quiet"),
-                           button("清空", lambda: self.select_all(False), "quiet"), None))
+        left.setSpacing(6)
+        self.count = label("", "muted")
+        left.addLayout(row(label("被试", "formTitle"), None, self.count))
+        select = button("全选", lambda: self.select_all(True), "quiet")
+        clear = button("清空", lambda: self.select_all(False), "quiet")
+        select.setToolTip("纳入当前名单内的所有被试，其他筛选条件下的选择保持不变")
+        clear.setToolTip("排除当前名单内的所有被试，其他筛选条件下的选择保持不变")
+        left.addLayout(row(select, clear, None))
         self.people = W.QScrollArea()
         self.people.setWidgetResizable(True)
-        self.people.setFixedWidth(156)
-        self.people.setStyleSheet("QScrollArea {border:1px solid #e4e5e9; border-radius:9px;}")
+        self.people.setFixedWidth(180)
+        self.people.setFrameShape(W.QFrame.Shape.NoFrame)
+        self.people.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         left.addWidget(self.people, 1)
+        reminder = label("切换气流量或评分任务后，\n仍保留本版本的排除选择。", "minor")
+        reminder.setWordWrap(True)
+        reminder.setMaximumWidth(180)
+        left.addWidget(reminder)
         right = W.QVBoxLayout()
-        self.summary = label("", "section")
-        right.addWidget(self.summary)
+        self.summary = label("", "formTitle")
+        self.summary.setWordWrap(True)
         switcher = W.QFrame()
         switcher.setObjectName("switcher")
         options = W.QHBoxLayout(switcher)
@@ -203,24 +256,32 @@ class RatingAnalysis(W.QDialog):
             options.addWidget(opt)
         self.order = Choice()
         self.order.addItems(["材料顺序", *(d+"从高到低" for d in DIMENSIONS)])
-        self.order.setMinimumWidth(186)
-        right.addLayout(row(switcher, None, self.order))
+        self.order.setMinimumWidth(158)
+        self.order.setAccessibleName("图表排序")
+        heading = row(self.summary, self.order)
+        heading.setStretch(0, 1)
+        right.addLayout(heading)
+        right.addWidget(switcher)
         self.table = RatingTable()
         right.addWidget(self.table, 1)
         self.empty = label("暂无评分")
         self.empty.setAlignment(CENTER)
         self.empty.setWordWrap(True)
         right.addWidget(self.empty, 1)
-        self.legend = label("")
+        self.legend = label("", "minor")
         self.legend.setWordWrap(True)
         right.addWidget(self.legend)
-        body = row(left, right)
-        body.setStretch(1, 1)
+        body = row(left, separator(vertical=True), right)
+        body.setStretch(2, 1)
         body.setSpacing(16)
         layout.addLayout(body, 1)
         self.note = label("", "attention")
         self.note.setWordWrap(True)
-        layout.addWidget(self.note)
+        layout.addWidget(separator())
+        self.inspect = button("查看明细", self.show_review, "quiet")
+        footer = row(self.note, self.inspect)
+        footer.setStretch(0, 1)
+        layout.addLayout(footer)
         for b in self.findChildren(W.QPushButton):
             b.setAutoDefault(False)
         self.versions.currentIndexChanged.connect(self.version_changed)
@@ -242,34 +303,67 @@ class RatingAnalysis(W.QDialog):
 
     def load(self):
         task = self.tasks.currentText() if self.tasks.currentIndex() else None
-        self.data = load_ratings(self.records, self.versions.currentData() or "",
-                                 simulated=self.simulated, task=task, airflow=self.airflow.currentData())
+        version = self.versions.currentData() or ""
+        self.versions.setToolTip(escape(self.versions.currentText()))
+        self.data = load_ratings(self.records, version, simulated=self.simulated, task=task,
+                                 airflow=self.airflow.currentData(), cache=self._cache)
+        self._excluded = self.exclusions.setdefault((self.simulated, version), set())
         people = W.QWidget()
         stack = W.QVBoxLayout(people)
-        stack.setContentsMargins(10, 8, 8, 8)
-        stack.setSpacing(8)
+        stack.setContentsMargins(0, 0, 2, 2)
+        stack.setSpacing(3)
         self.checks.clear()
         for subject in self.data.participants:
-            check = CheckBox()
-            check.setText(check.fontMetrics().elidedText(subject, C.Qt.TextElideMode.ElideMiddle, 94).replace("&", "&&"))
-            check.setToolTip(escape(subject))
-            check.setAccessibleName(subject)
-            check.setChecked(True)
+            check = SubjectCheck(subject)
+            check.setChecked(self.data.identities[subject] not in self._excluded)
             check.toggled.connect(self.refresh)
             stack.addWidget(check)
             self.checks[subject] = check
         stack.addStretch(1)
         self.people.setWidget(people)
-        notes = []
-        for count, text in ((self.data.partial_runs, "批仅计已完成试次"),
-                            (self.data.skipped_runs, "批无有效评分"),
-                            (self.data.skipped_trials, "个试次未纳入"),
-                            (self.data.timing_warnings, "个已纳入试次需复核时序")):
-            if count:
-                notes.append(f"{count} {text}")
-        self.note.setText("本版本全部被试    " + "    ·    ".join(notes))
-        self.note.setVisible(bool(notes))
         self.refresh()
+
+    def review_summary(self):
+        warnings = self.data.warnings_by_subject
+        included = sum(warnings.get(s, 0) for s in self.selected)
+        skipped = self.data.timing_warnings - included
+        notes = []
+        for count, description in ((self.data.partial_runs, "批仅计已完成试次"),
+                                   (self.data.skipped_runs, "批无有效评分或重复"),
+                                   (self.data.skipped_trials, "个试次未纳入")):
+            if count:
+                notes.append(f"{count} {description}")
+        text = (f"已选数据有 {included} 个试次需复核时序。" if included else
+                "已选数据暂无时序提醒。" if self.selected else "当前未纳入被试。")
+        if skipped:
+            text += f"另有 {skipped} 个需复核的试次来自已排除的被试。"
+        if notes:
+            text += "  当前筛选中，" + "、".join(notes) + "。"
+        self.note.setText(text)
+        restyle(self.note, "attention" if included else "muted")
+        self.inspect.setVisible(bool(warnings))
+        self._warning_details = [
+            f"{s}    {'已纳入' if s in self.selected else '已排除'}    {warnings[s]} 个试次"
+            for s in self.data.participants if s in warnings]
+
+    def show_review(self):
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("时序复核")
+        dialog.setWindowFlag(C.Qt.WindowType.WindowContextHelpButtonHint, False)
+        content = W.QVBoxLayout(dialog)
+        content.setContentsMargins(18, 15, 18, 15)
+        content.addWidget(label("当前筛选中有时序提醒的被试", "formTitle"))
+        entries = W.QPlainTextEdit(dialog)
+        entries.setReadOnly(True)
+        entries.setPlainText("\n".join(self._warning_details))
+        content.addWidget(entries)
+        detail = label("可在数据目录搜索编号，查看对应试次。时序提醒不会自动排除评分。")
+        detail.setWordWrap(True)
+        content.addWidget(detail)
+        content.addLayout(row(None, button("关闭", dialog.accept)))
+        dialog.resize(470, 330)
+        dialog.exec()
+        dialog.deleteLater()
 
     def select_all(self, enabled):
         for check in self.checks.values():
@@ -283,7 +377,14 @@ class RatingAnalysis(W.QDialog):
 
     def refresh(self):
         self.selected = [name for name, check in self.checks.items() if check.isChecked()]
-        self.count.setText(f"被试  {len(self.selected)} / {len(self.checks)}")
+        for name, check in self.checks.items():
+            identity = self.data.identities[name]
+            if check.isChecked():
+                self._excluded.discard(identity)
+            else:
+                self._excluded.add(identity)
+        self.count.setText(f"已选 {len(self.selected)} / {len(self.checks)}")
+        self.review_summary()
         rows = self.data.summarize(self.selected)
         order = self.order.currentIndex()-1
         if order >= 0:
@@ -331,16 +432,24 @@ class RatingAnalysis(W.QDialog):
         chart.resize(1150, 240)
         chart.populate(self.table.rows, self.dimension)
         chart.ensurePolished()
-        chart.resize(1150, chart.horizontalHeader().sizeHint().height()+chart.verticalHeader().length()+6)
+        header = 0 if self.dimension < 0 else chart.horizontalHeader().sizeHint().height()
+        chart.resize(1150, header+chart.verticalHeader().length()+6)
         chart.show()
         chart.fit_columns()
-        image = G.QImage((chart.width()+52)*2, (chart.height()+161)*2, G.QImage.Format.Format_RGB32)
+        width, height = chart.width()+52, chart.height()+161
+        # Leave room for the PNG encoder when exporting very long material lists.
+        scale = 2 if height <= 7000 else 1
+        if height > 28000:
+            chart.close()
+            raise ValueError("材料太多，单张图片无法完整显示，请改用导出统计。")
+        image = G.QImage(width*scale, height*scale, G.QImage.Format.Format_RGB32)
         if image.isNull():
+            chart.close()
             raise ValueError("图表过大，请改用导出统计。")
         image.fill(G.QColor("white"))
         painter = G.QPainter(image)
         try:
-            painter.scale(2, 2)
+            painter.scale(scale, scale)
             font = self.font()
             font.setPixelSize(22)
             font.setBold(True)

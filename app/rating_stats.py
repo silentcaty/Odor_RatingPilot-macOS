@@ -42,6 +42,8 @@ class Ratings:
     partial_runs: int = 0
     skipped_trials: int = 0
     timing_warnings: int = 0
+    identities: dict = field(default_factory=dict, repr=False)
+    warnings_by_subject: dict = field(default_factory=dict, repr=False)
     _groups: dict = field(default_factory=dict, repr=False)
 
     def summarize(self, selected_participants=None):
@@ -104,8 +106,9 @@ def _material(trial, manifest, batch):
     return number, batch, name, concentration + value("unit") if concentration else ""
 
 
-def _read_run(record):
-    data, _ = _snapshot(record.folder)
+def _read_run(record, data=None):
+    if data is None:
+        data, _ = _snapshot(record.folder)
     cfg = data.get("config") or {}
     profile = cfg.get("material_profile") or {}
     manifest = data.get("odor_manifest") or []
@@ -126,8 +129,29 @@ def _read_run(record):
     return data, items
 
 
-def load_ratings(records, version_id, *, simulated=False, task=None, airflow="all"):
-    """Read once per version. A task filter uses the same labels as Record.task."""
+def _ratings_for_run(record):
+    """Keep just the scores and quality flags, not full event logs or personal details."""
+    data, manifest = _read_run(record)
+    subject, version_id = record.participant, record.version_id
+    accepted = []
+    for trial in data["trials"]:
+        scores = _scores(trial)
+        if (not scores or trial.get("participant", subject) != subject
+                or trial.get("profile_id", version_id) != version_id
+                or trial.get("executed", data["executed"]) is not data["executed"]
+                or trial.get("mode", data["mode"]) != data["mode"]
+                or trial.get("batch", record.batch) != record.batch):
+            continue
+        try:
+            material = _material(trial, manifest, record.batch)
+        except (KeyError, ValueError):
+            continue
+        accepted.append((material, scores, trial.get("timing_pass") is False))
+    return tuple(accepted), len(data["trials"]), data.get("status")
+
+
+def load_ratings(records, version_id, *, simulated=False, task=None, airflow="all", cache=None):
+    """The optional cache lives for one analysis window and its fixed list of records."""
     result = Ratings(version_id, simulated, task)
     if airflow != "all":
         result.flow_filter = flow_label(airflow)
@@ -142,7 +166,12 @@ def load_ratings(records, version_id, *, simulated=False, task=None, airflow="al
         seen.add(record.folder)
         result.version_name = result.version_name or record.name
         try:
-            data, manifest = _read_run(record)
+            if cache is None:
+                accepted, total, status = _ratings_for_run(record)
+            else:
+                if record.folder not in cache:
+                    cache[record.folder] = _ratings_for_run(record)
+                accepted, total, status = cache[record.folder]
         except (OSError, ValueError, TypeError, KeyError, AttributeError, csv.Error, RecursionError):
             result.skipped_runs += 1
             continue
@@ -156,20 +185,7 @@ def load_ratings(records, version_id, *, simulated=False, task=None, airflow="al
             aliases[identity] = label
             used_labels.add(label)
         label = aliases[identity]
-        accepted = []
-        for trial in data["trials"]:
-            scores = _scores(trial)
-            if (not scores or trial.get("participant", subject) != subject
-                    or trial.get("profile_id", version_id) != version_id
-                    or trial.get("executed", data["executed"]) is not data["executed"]
-                    or trial.get("mode", data["mode"]) != data["mode"]
-                    or trial.get("batch", record.batch) != record.batch):
-                continue
-            try:
-                material = _material(trial, manifest, record.batch)
-            except (KeyError, ValueError):
-                continue
-            accepted.append((material, scores, trial.get("timing_pass") is False))
+        result.identities[label] = identity
         # A manually copied run and the synced version can co-exist. Don't
         # discard runs with missing start times or differing ratings.
         if record.started:
@@ -182,11 +198,13 @@ def load_ratings(records, version_id, *, simulated=False, task=None, airflow="al
         for material, scores, warning in accepted:
             result._groups.setdefault(material, defaultdict(list))[label].append(scores)
             participants.add(label)
-            result.timing_warnings += int(warning)
-        result.skipped_trials += len(data["trials"]) - used
+            if warning:
+                result.timing_warnings += 1
+                result.warnings_by_subject[label] = result.warnings_by_subject.get(label, 0) + 1
+        result.skipped_trials += total - used
         if not used:
             result.skipped_runs += 1
-        elif data.get("status") != "completed" or used != len(data["trials"]):
+        elif status != "completed" or used != total:
             result.partial_runs += 1
     def subject_order(name):
         parts = re.split(r"(\d+)", name.casefold())
