@@ -21,6 +21,7 @@ class OdorRatingsPage:
         self.button_label = ui.text("继续", (.51, -.411), .029, "#DCDCDC")
         self.state = None
         self._first_frame = None
+        self.timing = None
 
     def practice_intro(self):
         """Display the untouched scales with the Continue button still disabled."""
@@ -97,10 +98,13 @@ class OdorRatingsPage:
         self.previous_down = ui.mouse.getPressed()[0]
         first = self._first_frame
         capture = self.capture_prefix + "four_scales_initial"
-        if first is not None and tuple(ui.win.size) == self._first_size:
-            onset = ui.flip([first], capture=capture)
+        cached = first is not None and tuple(ui.win.size) == self._first_size
+        stims = [first] if cached else self.stimuli()
+        if self.timing is not None and hasattr(ui.win, "callOnFlip"):
+            self.timing["ratings_cached"] = cached
+            onset = ui.flip(stims, capture=capture, rating_record=self.timing)
         else:
-            onset = self.draw(capture=capture)
+            onset = ui.flip(stims, capture=capture)
         self.state = RatingsState([key for key, _, _ in ODOR_QUESTIONS], onset)
         return onset
 

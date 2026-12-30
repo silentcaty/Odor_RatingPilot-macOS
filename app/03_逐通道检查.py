@@ -17,7 +17,8 @@ DEFAULT_GAP_S = 2.0      # 关闭后到下一次开启的间隔。
 DEFAULT_REPEATS = 1     # 检查轮数；测试单路时可改为 3。
 LOG_FIELDS = ["sequence", "event", "channel", "command_hex", "command_before_s",
               "command_after_s", "write_duration_ms", "serial_port", "bytes_written",
-              "flush_completed", "command_gap_before_ms", "executed", "status", "error"]
+              "flush_completed", "command_gap_before_ms", "executed", "status", "error",
+              "write_start_s", "write_end_s", "flush_start_s", "flush_end_s"]
 
 
 def main(argv=None):

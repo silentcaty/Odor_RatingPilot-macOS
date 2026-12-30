@@ -156,6 +156,11 @@ class SyncTests(unittest.TestCase):
 
     def test_selection_privacy_memory_and_partial_runs(self):
         folder = self.save(self.a, status="aborted")
+        snapshot = folder / "session.json"
+        capture = json.loads(snapshot.read_text(encoding="utf-8"))
+        capture["trials"][0].update(green_draw_end_s=1.5, green_flip_request_s=2.0,
+                                    ratings_flip_return_s=5.2, green_wait_end_s=2.0)
+        snapshot.write_text(json.dumps(capture), encoding="utf-8")
         from participant import LOCAL_FILE, normalize_participant, save_participant
         save_participant(folder, normalize_participant("S1", "hidden-local-name", 25, "女"))
         original = (folder / "session.json").read_bytes()
@@ -169,7 +174,10 @@ class SyncTests(unittest.TestCase):
         self.sync(self.a, "upload")
         self.assertEqual(set(self.remote.entries), {"v1"})
         _, payload = next(iter(self.remote.entries["v1"].values()))
-        self.assertNotIn(b"hidden", gzip.decompress(payload))
+        raw = gzip.decompress(payload)
+        self.assertNotIn(b"hidden", raw)
+        for field in (b"green_draw_end_s", b"green_flip_request_s", b"ratings_flip_return_s", b"green_wait_end_s"):
+            self.assertNotIn(field, raw)
         self.sync(self.b, "download")
         record, = scan_real(self.b)
         self.assertTrue(eligible(record))

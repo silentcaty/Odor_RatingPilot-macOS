@@ -115,7 +115,7 @@ def icon(p, x, y, signal=False):
 
 @lru_cache(maxsize=1)
 def lab_art():
-    """The original IPCAS artwork is bundled verbatim with both distributions."""
+    """The rounded IPCAS artwork is bundled as a 1280 × 1280 PNG."""
     return G.QPixmap(str(Path(__file__).resolve().parents[1] / "docs" / "lab_logo.png"))
 
 
@@ -133,7 +133,7 @@ def lab_icon():
     mask = G.QPainterPath()
     mask.addRoundedRect(C.QRectF(0, 0, 512, 512), 96, 96)
     painter.setClipPath(mask)
-    painter.drawPixmap(mark.rect(), source, C.QRect(57, 705, 619, 619))
+    painter.drawPixmap(mark.rect(), source, C.QRect(36, 462, 397, 397))
     painter.end()
     return G.QIcon(mark)
 

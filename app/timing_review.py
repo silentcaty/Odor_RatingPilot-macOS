@@ -11,6 +11,7 @@ class TimingReview:
     location: str
     reason: str
     context: str
+    breakdown: tuple = ()
 
 
 # These are the five checks in presentation.present_odor. A late screen
@@ -35,6 +36,44 @@ def _ms(seconds):
     if 0 < value < .01:
         return "<0.01 ms"
     return f"{value:.2f}".rstrip("0").rstrip(".") + " ms"
+
+
+def _breakdown(trial):
+    """Describe observed intervals only. Never infer them from older snapshots."""
+    target, draw, ready, start, end, request, onset = (
+        _seconds(trial.get("green_" + key + "_s")) for key in
+        ("target", "draw_start", "draw_end", "wait_start", "wait_end", "flip_request", "on"))
+    if (None in (target, draw, ready, start, end, request, onset)
+            or not 0 <= draw <= ready <= start <= end <= request <= onset
+            or not 0 <= target <= end):
+        return ()
+
+    # The drawing and serial switch normally finish before the deadline.
+    # Count just the part after the target, without double-counting work.
+    ready_text = "准时完成"
+    if ready != target:
+        ready_text = ("提前 " if ready < target else "晚 ") + _ms(target - ready) + " 完成"
+    redraw = _seconds(trial.get("green_redraw_end_s"))
+    lines = [f"绿十字绘制用时 {_ms(ready - draw)}，{ready_text}"
+             + ("，窗口大小变化后重新绘制" if redraw is not None else "")]
+    stages = []
+    if start > target:
+        stages.append(("开始等待时已晚", start - target))
+    stages.extend((("等待超出", end - max(target, start)),
+                   ("等待结束到提交", request - end),
+                   ("提交到刷新回调", onset - request)))
+    lines.append("    ·    ".join(label + " " + _ms(delta) for label, delta in stages))
+    other = []
+    for label, first, last in (
+            ("切到气味", "valve_on_switch_start_s", "valve_on_switch_end_s"),
+            ("结束送味", "valve_off_switch_start_s", "valve_off_switch_end_s"),
+            ("评分页切换", "ratings_start_s", "ratings_on_s")):
+        a, b = _seconds(trial.get(first)), _seconds(trial.get(last))
+        if a is not None and b is not None and 0 <= a <= b:
+            other.append(label + " " + _ms(b - a))
+    if other:
+        lines.append("电脑端用时    " + "    ·    ".join(other))
+    return tuple(lines)
 
 
 def _explain(trial, config):
@@ -98,4 +137,4 @@ def timing_review(trial, config, item=None, *, location=None):
         ch = str(channel).upper()
         details.append(ch if ch.startswith("CH") else "CH" + ch)
     reason, context = _explain(trial, config)
-    return TimingReview(title, "    ·    ".join(details), reason, context)
+    return TimingReview(title, "    ·    ".join(details), reason, context, _breakdown(trial))

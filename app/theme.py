@@ -155,7 +155,7 @@ class LabSignature(W.QWidget):
         p.setBrush(G.QColor("white"))
         p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 10, 10)
         # The supplied square has generous blank space above and below the logo.
-        art = C.QRect(33, 322, 1942, 1356)
+        art = C.QRect(16, 218, 1248, 866)
         size = art.size().scaled(self.width()-14, self.height()-10, C.Qt.AspectRatioMode.KeepAspectRatio)
         dest = C.QRect(C.QPoint(), size)
         dest.moveCenter(self.rect().center())

@@ -63,15 +63,18 @@ def show_timing_reviews(parent, version, rows):
             lines.addWidget(line(review.location))
         lines.addWidget(line(review.reason, "attention"))
         lines.addWidget(line(review.context))
+        for detail in review.breakdown:
+            lines.addWidget(line(detail))
         stack.addWidget(card)
     stack.addStretch()
     scroll.setWidget(body)
     layout.addWidget(scroll, 1)
-    layout.addWidget(line("气味到达时间根据开阀指令和当次延迟估算，未实测鼻端到达时间。"
+    layout.addWidget(line("画面时间取自刷新回调，气味到达时间按开阀指令和当次延迟估算。"
                           "时序提醒不会自动剔除评分。"))
     layout.addLayout(row(None, button("关闭", dialog.accept)))
     screen = parent.screen().availableGeometry()
-    dialog.resize(min(630, screen.width()-48), min(301 if len(rows) == 1 else 540, screen.height()-64))
+    single_height = 420 if len(rows) == 1 and rows[0][-1].breakdown else 301
+    dialog.resize(min(680, screen.width()-48), min(single_height if len(rows) == 1 else 540, screen.height()-64))
     dialog.exec()
     dialog.deleteLater()
 

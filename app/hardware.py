@@ -164,11 +164,19 @@ class ValveController:
             if self.execute:
                 if self.device is None:
                     raise RuntimeError("串口未连接。")
-                record["bytes_written"] = self.device.write(bytes([command]))
+                record["write_start_s"] = self.now()
+                try:
+                    record["bytes_written"] = self.device.write(bytes([command]))
+                finally:
+                    record["write_end_s"] = self.now()
                 if record["bytes_written"] != 1:
                     raise IOError("串口未完整写入一个字节。")
                 # flush waits for queued output; it is not a valve acknowledgement.
-                self.device.flush()
+                record["flush_start_s"] = self.now()
+                try:
+                    self.device.flush()
+                finally:
+                    record["flush_end_s"] = self.now()
                 record["flush_completed"] = True
             record["status"] = "written" if self.execute else "simulated"
         except BaseException as exc:

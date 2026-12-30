@@ -8,13 +8,14 @@ import io
 import json
 import re
 import sys
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
 
 from hardware import STARTUP_FAILURE_PREFIX, ValveController
 from participant import decode_participant, save_participant
-from presentation import present_odor
+from presentation import prepare_cue, present_odor, wait_for
 from odor_page import OdorRatingsPage
 from settings import show_settings
 from scale_widgets import DiscreteScale
@@ -185,6 +186,8 @@ class UserAbort(Exception):
 
 # Keep cue names stable in the event log. Use the same colors in both displays.
 FIXATION_COLORS = {"white": "white", "yellow": "#D8C444", "green": "#40D66B"}
+FINAL_SPIN_S = .002
+MAX_SLEEP_MARGIN_S = .018
 
 
 class PsychoPyUI:
@@ -269,17 +272,39 @@ class PsychoPyUI:
                 self.timeline.preview_error = f"画面预览不可用 {exc}"
                 self.timeline.view = False
 
-    def flip(self, stims, capture=None):
-        stamp = {}
+    def _swap(self, record=None, phase=None):
+        """Use the session clock for both serial and visual timestamps."""
+        onset = None
+
+        def on_flip():
+            nonlocal onset
+            onset = self.now()
+            if record is not None:
+                record[phase + "_on_s"] = onset
+
+        # Register only at reveal. An Esc during the wait must not leave a
+        # callback that could incorrectly mark a later frame as this cue.
+        self.win.callOnFlip(on_flip)
+        if record is not None:
+            record[phase + "_flip_request_s"] = self.now()
+        self.win.flip()
+        if record is not None:
+            record[phase + "_flip_return_s"] = self.now()
+        if onset is None:
+            raise RuntimeError("画面切换后未收到刷新时间，已停止本次实验。")
+        return onset
+
+    def flip(self, stims, capture=None, *, rating_record=None):
+        if rating_record is not None:
+            rating_record["ratings_draw_start_s"] = self.now()
         for stim in stims:
             stim.draw()
         self.banner.draw()
-        # Use the SAME session clock as serial timestamps; this callback runs
-        # immediately after the refresh, not at the start of the flip request.
-        self.win.callOnFlip(lambda: stamp.update(onset=self.now()))
-        self.win.flip()
+        if rating_record is not None:
+            rating_record["ratings_draw_end_s"] = self.now()
+        onset = self._swap(rating_record, "ratings")
         if getattr(self, "timeline", None) and self.timeline.view and stims[0] is not self.cross:
-            self.preview(stamp["onset"], capture in ("instructions", "memory_instructions",
+            self.preview(onset, capture in ("instructions", "memory_instructions",
                          "rating_guide", "practice_intro", "practice_done",
                          "practice_four_scales_initial", "practice_four_scales_selected",
                          "memory_detail", "inter_odor_wait", "rest", "end",
@@ -289,7 +314,34 @@ class PsychoPyUI:
             self.win.getMovieFrame(buffer="front").save(str(self.screenshots / f"{capture}.png"))
             self.win.movieFrames.clear()
             self.captured.add(capture)
-        return stamp["onset"]
+        return onset
+
+    def prepare_fixation(self, color, record):
+        """Draw once into the back buffer. No swaps or previews during the wait."""
+        if not hasattr(self.win, "callOnFlip"):
+            return lambda: self.fixation(color)
+        record[color + "_draw_start_s"] = self.now()
+        self.mouse.setVisible(False)
+        self.cross.fillColor = self.cross.lineColor = FIXATION_COLORS[color]
+        size = tuple(self.win.size)
+        self.cross.draw()
+        self.banner.draw()
+        record[color + "_draw_end_s"] = self.now()
+
+        def reveal():
+            # A resize while waiting can invalidate the prepared back buffer.
+            if size != tuple(self.win.size):
+                record[color + "_redraw_start_s"] = self.now()
+                self.win.clearBuffer()
+                self.cross.draw()
+                self.banner.draw()
+                record[color + "_redraw_end_s"] = self.now()
+            onset = self._swap(record, color)
+            if self.timeline and color in self.cues:
+                self.timeline.frame = self.cues[color]
+            return onset
+
+        return reveal
 
     def fixation(self, color):
         self.mouse.setVisible(False)
@@ -303,10 +355,30 @@ class PsychoPyUI:
     def hold_until(self, deadline):
         # Static fixation stays in the front buffer. Poll without blocking the
         # keyboard for an entire trial or quantizing serial writes to frames.
-        while self.now() < deadline:
+        last = keys_end = None
+        margin = FINAL_SPIN_S
+        reached = self.now()
+        while reached < deadline:
+            last = reached
             self.keys()
-            self.core.wait(min(.001, max(0, deadline-self.now())), hogCPUperiod=0)
+            keys_end = self.now()
+            # A requested 1 ms sleep can cost a whole scheduler tick. Adapt
+            # to the observed wakeups in this wait without changing OS timers.
+            remaining = deadline - keys_end
+            if remaining > margin:
+                self.core.wait(min(.001, remaining-margin), hogCPUperiod=0)
+                reached = self.now()
+                margin = max(margin, min(MAX_SLEEP_MARGIN_S, reached-keys_end+.001))
+            elif remaining > FINAL_SPIN_S:
+                time.sleep(0)  # Yield to the recorder without a timed sleep.
+                reached = self.now()
+            else:
+                # The only busy wait is at most 2 ms. Recheck Escape below.
+                reached = keys_end
+                while reached < deadline:
+                    reached = self.now()
         self.keys()
+        return last, keys_end, reached
 
     def inter_odor_wait(self, deadline):
         """Keep washout waiting visually separate from the fixed white cue."""
@@ -354,6 +426,7 @@ class PsychoPyUI:
     def prepare_odor_ratings(self, trial_number):
         self._odor_page = OdorRatingsPage(self, trial_number)
         self._odor_page.prepare()
+        return self._odor_page
 
     def begin_odor_ratings(self):
         return self._odor_page.begin()
@@ -463,14 +536,26 @@ def run_practice(ui, cfg, record):
     try:
         # Local page and callback keep practice state out of formal ratings and scores.
         page = OdorRatingsPage(ui, None)
+        page.timing = record
+        record["ratings_prepare_start_s"] = ui.now()
         page.prepare()
+        record["ratings_prepare_end_s"] = ui.now()
         record["intro_on_s"] = page.practice_intro()
+        target = None
         for color in ("white", "yellow", "green"):
-            onset = ui.fixation(color)
+            reveal = prepare_cue(ui, color, record)
+            if target is not None:
+                record[color + "_target_s"] = target
+                wait_for(ui, target, record, color)
+            onset = reveal()
             timeline.phase("practice_" + color, onset)
             record[color + "_on_s"] = onset
-            ui.hold_until(onset + cfg[color + "_s"])
+            target = onset + cfg[color + "_s"]
+        record["ratings_target_s"] = target
+        wait_for(ui, target, record, "ratings")
+        record["ratings_start_s"] = ui.now()
         onset = page.begin()
+        record["ratings_return_s"] = ui.now()
         timeline.phase("practice_ratings", onset)
         record["ratings_on_s"] = onset
 
@@ -712,7 +797,11 @@ def main(mode, argv=None):
             timeline.trial(current)
             timeline.mark("status", "试次准备")
             session.checkpoint(valve)
-            ui.prepare_odor_ratings(index)
+            current["ratings_prepare_start_s"] = ui.now()
+            page = ui.prepare_odor_ratings(index)
+            current["ratings_prepare_end_s"] = ui.now()
+            if page is not None:
+                page.timing = current
             timing = present_odor(ui, valve, odor, cfg, previous_end, record=current)
             current.update(timing)
             previous_end = timing["green_off_s"]
