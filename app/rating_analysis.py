@@ -9,13 +9,16 @@ from qt_compat import C, G, W, MACOS
 from operator_zoom import WindowZoom
 
 from editor import Choice, button, row
-from rating_stats import DIMENSIONS, export_stats, load_ratings
+from rating_stats import CHECK_BOTTLE, DIMENSIONS, export_stats, load_ratings
 from records import flow_label
 from theme import STYLE, CheckBox, icon, label, restyle, separator
-from monitor_ui import face, text
+from monitor_ui import face, rounded, text
 
 COLORS = ("#06768E", "#A63E6C", "#A9510B", "#177266")
 CENTER = C.Qt.AlignmentFlag.AlignCenter
+# Keep the four plot columns contiguous in the model and lead with installation details on screen.
+SERIAL, CODE, BATCH, BOTTLE = range(6, 10)
+MOUNT_COLUMNS = (SERIAL, CODE, BATCH, BOTTLE)
 
 
 def value_text(value):
@@ -50,6 +53,27 @@ class SubjectCheck(CheckBox):
 
 class RatingCells(W.QStyledItemDelegate):
     """All plots use identical fixed 1–7 axes. The detailed view shows individual means."""
+    @staticmethod
+    def mount_label(painter, r, col, value, size):
+        color = "#516871"
+        strong = col == BOTTLE and value != "—"
+        if col == CODE and " / " in value:
+            value = "多个"
+        if strong:
+            review = value == CHECK_BOTTLE
+            color, fill = ("#95510c", "#fff1da") if review else ("#00677b", "#dcf3f7")
+            height = min(r.height()-2, size+9)
+            width = min(r.width()-4, max(round(2.8*size), G.QFontMetrics(face(size, True)).horizontalAdvance(value)+14))
+            rect = C.QRectF(r.x()+(r.width()-width)/2, r.y()+(r.height()-height)/2, width, height)
+            rounded(painter, rect, fill, min(6, height/3))
+        # Never show a clipped code that could be mistaken for a different bottle.
+        limit = r.width()-(6 if strong else 2)
+        while size > 11 and G.QFontMetrics(face(size, strong)).horizontalAdvance(value) > limit:
+            size -= 1
+        if G.QFontMetrics(face(size, strong)).horizontalAdvance(value) > limit:
+            value = "…"
+        text(painter, r.x(), r.y(), r.width(), r.height(), value, color, size, strong, CENTER)
+
     def paint(self, painter, option, index):
         table = self.parent()
         col = index.column()
@@ -61,22 +85,28 @@ class RatingCells(W.QStyledItemDelegate):
         r = option.rect
         painter.setClipRect(r)
         painter.fillRect(r, G.QColor("#f7fafb" if index.row() % 2 else "#ffffff"))
+        if index.row() in table.box_breaks:
+            painter.fillRect(r.x(), r.y(), r.width(), 1, G.QColor("#bed4dc"))
         painter.setRenderHint(G.QPainter.RenderHint.Antialiasing)
         y = r.center().y()
         scale = table.plot_scale
         font = max(11, round(15*scale))
         second = max(11, round(12*scale))
         pad = round(10*scale)
-        if detail and col != 2:
-            align = CENTER if col else C.Qt.AlignmentFlag.AlignLeft
-            text(painter, r.x()+pad, r.y(), r.width()-2*pad, r.height(), str(index.data()),
-                 COLORS[table.dimension] if col == 3 else "#20353e", font, col == 3, align)
+        if col in MOUNT_COLUMNS:
+            self.mount_label(painter, r, col, str(index.data()), font if col == BOTTLE else second+1)
+            painter.restore()
+            return
+        if detail and col > 2:
+            text(painter, r.x(), r.y(), r.width(), r.height(), str(index.data()),
+                 COLORS[table.dimension] if col == 3 else "#20353e", font, col == 3, CENTER)
             painter.restore()
             return
         if col == 0:
-            if table.compact:
+            if table.compact or detail:
                 # In the one-line layout the column headers identify each axis.
                 # Reserve space for concentration even when the label is long.
+                pad = min(pad, 5) if r.width() < 195 else pad
                 space = r.width()-2*pad
                 dose = item.concentration
                 if dose:
@@ -88,7 +118,7 @@ class RatingCells(W.QStyledItemDelegate):
             else:
                 top = round(22*scale)
                 text(painter, r.x()+pad, y-top, r.width()-2*pad, top, item.name, "#20353e", font, True)
-                note = f"{item.concentration} · {item.n} 人" if item.concentration else f"{item.n} 人"
+                note = item.concentration or "—"
                 text(painter, r.x()+pad, y+round(4*scale), r.width()-2*pad,
                      round(19*scale), note, "#516871", second)
             painter.restore()
@@ -105,17 +135,17 @@ class RatingCells(W.QStyledItemDelegate):
             right = C.Qt.AlignmentFlag.AlignRight
             w = G.QFontMetrics(face(font, True)).horizontalAdvance("7.00")+4
             if table.compact:
-                text(painter, x1-w, r.y(), w, r.height(), value_text(mean), COLORS[dim], font, True, right)
-                x1 -= w+pad
-                if x1-x0 < 24:
+                if x1-x0-w-pad < 24:
+                    text(painter, r.x(), r.y(), r.width(), r.height(), value_text(mean), COLORS[dim], font, True, CENTER)
                     painter.restore()
                     return
+                text(painter, x1-w, r.y(), w, r.height(), value_text(mean), COLORS[dim], font, True, right)
+                x1 -= w+pad
             else:
                 top = round(22*scale)
-                text(painter, x0, y-top, x1-x0-w, top, DIMENSIONS[dim], "#516871", second)
-                text(painter, x1-w, y-top, w, top, value_text(mean), COLORS[dim], font, True, right)
+                text(painter, r.x(), y-top, r.width(), top, value_text(mean), COLORS[dim], font, True, CENTER)
                 y += round(13*scale)
-                x0, x1 = x0+5, x1-5
+                x0, x1 = x0+4, x1-4
 
         def x(value):
             return x0+(x1-x0)*(value-1)/6
@@ -151,8 +181,10 @@ class RatingTable(W.QTableWidget):
     scale_shown = C.pyqtSignal(int)
 
     def __init__(self):
-        super().__init__(0, 6)
+        super().__init__(0, 6+len(MOUNT_COLUMNS))
         self.rows, self.dimension = [], -1
+        self.group_boxes = True
+        self.box_breaks = set()
         self._arranging = self.compact = False
         # Export creates a separate table which always uses the full layout.
         self.requested_percent = 100
@@ -168,30 +200,51 @@ class RatingTable(W.QTableWidget):
         self.setWordWrap(False)
         self.setHorizontalScrollMode(W.QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setStyleSheet("QTableWidget::item {padding: 0 6px;} QTableWidget {alternate-background-color:#f7f9fc;}"
-                           "QHeaderView::section {padding:2px 4px;}")
-        self.horizontalHeader().setMinimumSectionSize(32)
+                           "QHeaderView::section {padding:2px 1px; font-size:12px;}")
+        header = self.horizontalHeader()
+        header.setMinimumSectionSize(32)
+        for pos, col in enumerate(MOUNT_COLUMNS):
+            header.moveSection(header.visualIndex(col), pos)
 
-    def populate(self, rows, dimension):
+    def populate(self, rows, dimension, *, group_boxes=True):
         self.setUpdatesEnabled(False)
         self.dimension, self.rows = dimension, rows
+        self.group_boxes = group_boxes
+        self.box_breaks.clear()
+        if group_boxes:
+            for i, (prev, cur) in enumerate(zip(rows, rows[1:]), 1):
+                bottles = prev.bottle_id, cur.bottle_id
+                if (prev.batch != cur.batch or
+                        (all(bottles) and CHECK_BOTTLE not in bottles and bottles[0][:-1] != bottles[1][:-1])):
+                    self.box_breaks.add(i)
         self.clearContents()
         self.setRowCount(len(rows))
         headings = list(DIMENSIONS) if dimension < 0 else [DIMENSIONS[dimension]+"分布", "均值", "标准差", "中位数"]
-        self.setHorizontalHeaderLabels(["气味与浓度", "人数", *headings])
+        self.setHorizontalHeaderLabels(["气味与浓度", "人数", *headings, "序号", "编号", "批次", "瓶位"])
+        self.horizontalHeaderItem(SERIAL).setToolTip("材料清单中的序号，排序后保持不变")
+        self.horizontalHeaderItem(CODE).setToolTip("实验当时保存的材料编号")
+        self.horizontalHeaderItem(BOTTLE).setToolTip("字母代表味源盒，数字代表瓶位。例如 B3 是 B 盒第 3 瓶。")
         for i in range(2, 6):
             self.horizontalHeaderItem(i).setForeground(G.QColor(COLORS[i-2 if dimension < 0 else dimension]))
         for i, item in enumerate(rows):
             number = f"{item.number:02d}" if isinstance(item.number, int) else item.number
-            title = f"{number}   {item.name}" + (f"  {item.concentration}" if item.concentration else "")
+            title = item.name + (f"  {item.concentration}" if item.concentration else "")
             if dimension < 0:
                 values = list(map(value_text, item.means))
             else:
                 values = ["", value_text(item.means[dimension]), value_text(item.stdevs[dimension]),
                           value_text(item.medians[dimension])]
-            tip = [f"{title} · {item.batch} 批 · {item.n} 人 · {item.trials} 个试次"]
+            mount = (number, item.odor_id or "—", item.batch, item.bottle_id or "—")
+            channel = f"  ·  CH{item.channel}" if item.channel else ""
+            tip = [f"{title} · {item.n} 人 · {item.trials} 个试次",
+                   f"序号 {number}  ·  编号 {mount[1]}  ·  批次 {item.batch}  ·  瓶位 {mount[3]}{channel}"]
+            if item.bottle_id == CHECK_BOTTLE:
+                tip.append("安装记录不一致，请在实验记录中查看当时材料。")
+            elif not item.bottle_id:
+                tip.append("当时的记录未保存可核实的瓶位。")
             for j, name in enumerate(DIMENSIONS):
                 tip.append(f"{name}   均值 {item.means[j]:.2f}    标准差 {value_text(item.stdevs[j])}    中位数 {item.medians[j]:.2f}")
-            for col, text in enumerate((title, str(item.n), *values)):
+            for col, text in enumerate((title, str(item.n), *values, *mount)):
                 cell = W.QTableWidgetItem(text)
                 cell.setToolTip(escape("\n".join(tip)))
                 if col:
@@ -220,17 +273,12 @@ class RatingTable(W.QTableWidget):
             available = self.height()-2*self.frameWidth()
             count = len(self.rows)
             if size is None and count:
-                row = min(normal, available//count)
+                row = min(normal, (available-28)//count)
             else:
                 row = round(normal*(size or 100)/100)
-            # Decide before accounting for the header, so it won't flicker
-            # when a resize crosses the single-line threshold.
-            self.compact = not detail and (row < 55 or (size is None and self.width() < 550))
-            headed = detail or self.compact
-            if size is None and count and headed:
-                row = min(normal, (available-28)//count)
             # Keep the text legible and allow scrolling for very large sets.
             row = max(18, row)
+            self.compact = not detail and row < 55
             percent = round(row*100/normal) if size is None else size
             # At small sizes compress whitespace first, then the labels.
             if self.compact or detail:
@@ -240,10 +288,12 @@ class RatingTable(W.QTableWidget):
             self.plot_scale = max(self.plot_scale, percent/100)
             header = self.horizontalHeader()
             header.setFixedHeight(28 if size is None else max(25, round(34*self.plot_scale)))
-            header.setVisible(headed)
-            self.setColumnHidden(1, not headed)
             self.verticalHeader().setDefaultSectionSize(row)
+            # Qt 6 can defer a scroll-range update until after the next wheel
+            # event. Account for the new row height, then the final column widths.
+            self.updateGeometries()
             self.fit_columns()
+            self.updateGeometries()
             self.viewport().update()
             self.scale_shown.emit(percent)
         finally:
@@ -252,29 +302,30 @@ class RatingTable(W.QTableWidget):
     def fit_columns(self):
         width = self.viewport().width()
         scale = self.plot_scale
-        people = round(55*scale)
-        if self.dimension < 0:
-            if self.compact:
-                # Keep the figures readable even when narrow cells can't fit a scale.
-                name = min(300, max(188, round(width*.28)))
-                minimum = round(64*scale)
-            else:
-                name = min(300, max(round(110*scale), round(width*.213)))
-                minimum = round(105*scale)
-            remaining = width-name-(people if self.compact else 0)
-            size = max(minimum, remaining//4)
-            widths = [size]*3 + [max(size, remaining-3*size)]
+        narrow = width < 725
+        units = max(1, scale)
+        if narrow:
+            mount, people = (34, 45, 34, 45), 34
+        elif width < 970:
+            mount, people = (42, 60, 42, 56), 44
         else:
-            name = min(320, max(210, round(145*scale), round(width*.28)))
-            scores = [max(60, round(v*scale)) for v in (64, 74, 74)]
-            available = width-people-sum(scores)
-            minimum = round(114*scale)
-            if self.requested_percent is None:
-                # Avoid a horizontal scrollbar taking height from the last row.
-                minimum = 80
-                name = min(name, max(140, available-minimum))
+            mount, people = (51, 72, 50, 64), 52
+        mount = [round(v*units) for v in mount]
+        people = round(people*units)
+        remaining = width-sum(mount)-people
+        name = min(300, max(176, round(width*.235)))
+        if self.dimension < 0:
+            minimum = round(44*units)
+            name = min(name, max(112, remaining-4*minimum))
+            size = max(minimum, (remaining-name)//4)
+            widths = [size]*3 + [max(size, remaining-name-3*size)]
+        else:
+            scores = [round(v*units) for v in ((40, 44, 44) if narrow else (64, 74, 74))]
+            available = remaining-sum(scores)
+            minimum = 76
+            name = min(name, max(112, available-minimum))
             widths = [max(minimum, available-name), *scores]
-        for i, size in enumerate((name, people, *widths)):
+        for i, size in enumerate((name, people, *widths, *mount)):
             if not self.isColumnHidden(i) and self.columnWidth(i) != size:
                 self.setColumnWidth(i, size)
 
@@ -580,7 +631,7 @@ class RatingAnalysis(W.QDialog):
         self.zoom.minimum = 23 if self.dimension < 0 else 42
         if not self.fit.isChecked() and self.zoom.percent < self.zoom.minimum:
             self.zoom.set_percent(self.zoom.minimum)
-        self.table.populate(rows, self.dimension)
+        self.table.populate(rows, self.dimension, group_boxes=order < 0)
         self.summary.setText(f"{len(rows)} 种气味    ·    {sum(r.trials for r in rows)} 个有效试次")
         self.table.setVisible(bool(rows))
         self.empty.setVisible(not rows)
@@ -588,7 +639,7 @@ class RatingAnalysis(W.QDialog):
                            "当前筛选条件下没有已完成并确认的四维评分。")
         self.export.setEnabled(bool(rows))
         self.image.setEnabled(bool(rows))
-        legend = ("每列从左到右为 1–7 分，彩色圆点为均值。选上方维度查看分布。"
+        legend = ("评分轴从左到右为 1–7 分，彩色圆点为均值。选上方维度查看分布。"
                   if self.dimension < 0 else
                   "从左到右为 1–7 分，中线为 4 分。浅色点为个人均值，实心点为组均值。仅 1 人时不计算标准差。")
         self.legend.setText(legend + "\n同一被试对同一材料的多次评分先取平均，每人权重相同。")
@@ -622,9 +673,9 @@ class RatingAnalysis(W.QDialog):
         chart.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         chart.setAttribute(C.Qt.WidgetAttribute.WA_DontShowOnScreen)
         chart.resize(1150, 240)
-        chart.populate(self.table.rows, self.dimension)
+        chart.populate(self.table.rows, self.dimension, group_boxes=self.table.group_boxes)
         chart.ensurePolished()
-        header = 0 if self.dimension < 0 else chart.horizontalHeader().height()
+        header = chart.horizontalHeader().height()
         chart.resize(1150, header+chart.verticalHeader().length()+6)
         chart.show()
         chart.fit_columns()
