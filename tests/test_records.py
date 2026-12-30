@@ -94,10 +94,11 @@ class RecordTests(unittest.TestCase):
             else:
                 self.assertFalse(record.notice)
             self.assertEqual(snapshot.read_bytes(), original)
-        self.save(self.run, executed=True, status="completed", startup_recovered=True)
+        self.save(self.run, executed=True, status="completed", profile_id="v1", startup_recovered=True)
         record = read_record(self.run)
         self.assertEqual(record.state, "已完成")
-        self.assertIn("重试后写入成功", record.notice)
+        self.assertFalse(record.notice)
+        self.assertFalse(record.needs_review)
 
     def test_same_name_different_ids_and_separate_categories(self):
         self.save(self.run, config=dict(material_profile=dict(id="v1", name="复测")))

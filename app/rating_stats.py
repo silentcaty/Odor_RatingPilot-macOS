@@ -11,6 +11,7 @@ from statistics import fmean, median, stdev
 from profiles import layout, validate_profile
 from protocol import ODOR_QUESTIONS
 from records import TASKS, _one, _snapshot, flow_label
+from timing_review import timing_review
 
 
 DIMENSIONS = ("强度", "愉悦度", "唤醒度", "熟悉度")
@@ -46,13 +47,20 @@ class Ratings:
     skipped_runs: int = 0
     partial_runs: int = 0
     skipped_trials: int = 0
-    timing_warnings: int = 0
     identities: dict = field(default_factory=dict, repr=False)
-    warnings_by_subject: dict = field(default_factory=dict, repr=False)
+    reviews_by_subject: dict = field(default_factory=lambda: defaultdict(list), repr=False)
     _groups: dict = field(default_factory=dict, repr=False)
 
     # Keep mounting details independent of the grouping and duplicate keys.
     _locations: dict = field(default_factory=lambda: defaultdict(set), repr=False)
+
+    @property
+    def warnings_by_subject(self):
+        return {s: len(issues) for s, issues in self.reviews_by_subject.items()}
+
+    @property
+    def timing_warnings(self):
+        return sum(map(len, self.reviews_by_subject.values()))
 
     def summarize(self, selected_participants=None):
         """Each participant has one vote per material, even after repeats or a restart."""
@@ -201,8 +209,11 @@ def _ratings_for_run(record):
             material = _material(trial, manifest, record.batch)
         except (KeyError, ValueError):
             continue
-        accepted.append((material, scores, trial.get("timing_pass") is False,
-                         _location(trial, manifest, saved)))
+        location = _location(trial, manifest, saved)
+        review = timing_review(trial, data.get("config") or {}, manifest.get(trial["channel"]),
+                               location=location)
+        # Keep timing details out of the duplicate key. Shared copies may omit diagnostics.
+        accepted.append((material, scores, review is not None, location, review))
     return tuple(accepted), len(data["trials"]), data.get("status")
 
 
@@ -248,19 +259,18 @@ def load_ratings(records, version_id, *, simulated=False, task=None, airflow="al
             run = (subject, record.started, record.task, record.batch, tuple(t[:3] for t in accepted))
             if run in runs:
                 # A duplicate may have more (or conflicting) installation details.
-                for material, _, _, location in accepted:
+                for material, _, _, location, _ in accepted:
                     result._locations[material, runs[run]].add(location)
                 result.skipped_runs += 1
                 continue
             runs[run] = label
         used = len(accepted)
-        for material, scores, warning, location in accepted:
+        for material, scores, _, location, review in accepted:
             result._locations[material, label].add(location)
             result._groups.setdefault(material, defaultdict(list))[label].append(scores)
             participants.add(label)
-            if warning:
-                result.timing_warnings += 1
-                result.warnings_by_subject[label] = result.warnings_by_subject.get(label, 0) + 1
+            if review:
+                result.reviews_by_subject[label].append((record.batch, record.date, review))
         result.skipped_trials += total - used
         if not used:
             result.skipped_runs += 1

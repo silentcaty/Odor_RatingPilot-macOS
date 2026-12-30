@@ -13,6 +13,7 @@ import sys
 
 from profiles import valid_profile_id
 from storage import atomic_write_text
+from timing_review import timing_review
 
 
 STATES = {"completed": "已完成", "started": "未完成", "error": "出错", "aborted": "已中止"}
@@ -51,6 +52,7 @@ class Record:
     missing_end: bool = False
     sync_issue: str = ""
     warning: bool = False
+    timing_reviews: tuple = ()
 
     @property
     def progress(self):
@@ -149,7 +151,22 @@ def _startup_notice(data):
     if data.get("startup_error"):
         return str(data["startup_error"])
     if data.get("startup_recovered") is True:
-        return "启动时首次全关写入超时，重试后写入成功"
+        # The controller sets this only after a successful ALL_CLOSE retry.
+        # Keep the original trace. A contradictory or later failure still matters.
+        commands = data.get("commands")
+        if commands is not None:
+            if (not isinstance(commands, list) or len(commands) < 2
+                    or not all(isinstance(c, dict) for c in commands)
+                    or commands[0].get("event") != "all_close"
+                    or commands[0].get("status") != "failed"
+                    or commands[1].get("event") != "all_close"
+                    or commands[1].get("status") != "written"
+                    or commands[1].get("bytes_written", 1) != 1
+                    or commands[1].get("flush_completed", True) is not True):
+                return "启动重试与全关写入记录不一致，请核对指令日志"
+            if any(c.get("status") == "failed" for c in commands[2:]) and not data.get("shutdown_error"):
+                return "启动后有阀门指令写入失败，请核对指令日志"
+        return ""
     # Older versions logged the individual writes but could omit shutdown_error.
     if data.get("status") == "error" and data.get("executed") is True and data.get("trials") == []:
         commands = data.get("commands")
@@ -174,7 +191,7 @@ def _partial_notice(data):
     return detail
 
 
-def _quality_notes(data, trials):
+def _quality_notes(data, reviews):
     signal = data.get("respiration") or {}
     if data.get("annotation_pending"):
         yield "呼吸标注尚未完成，若程序已退出请核对原始信号与事件表"
@@ -190,9 +207,12 @@ def _quality_notes(data, trials):
         yield "阀门标记不完整"
     if data.get("monitor_warning"):
         yield "监看出现异常，请核对本次事件记录"
-    count = sum(t.get("timing_pass") is False for t in trials)
-    if count:
-        yield f"{count} 个试次的时序需复核"
+    if data.get("respiration_pre_stop_close_error") and not data.get("shutdown_error"):
+        yield "呼吸采集结束前关阀失败，请核对指令日志"
+    if len(reviews) == 1:
+        yield f"{reviews[0].title}，{reviews[0].reason}"
+    elif reviews:
+        yield f"{len(reviews)} 个试次的时序需复核，点「时序明细」逐条查看"
 
 
 def read_record(folder, *, inspect_sync=None):
@@ -209,16 +229,25 @@ def read_record(folder, *, inspect_sync=None):
                     *(r.get("profile_name") for r in manifest))
         batch = _one(data.get("batch"), cfg.get("batch"), *(r.get("batch") for r in manifest))
         materials = {}
+        by_channel = {}
         for item in manifest:
             channel = _one(item.get("channel")).upper()
             if channel.startswith("CH"):
                 channel = channel[2:]
             number = int(channel)
+            by_channel[number] = item
             fields = tuple(_one(item.get(k)) for k in
                            ("bottle_id", "odor_id", "operator_label", "concentration", "unit"))
             if materials.setdefault(number, fields) != fields:
                 raise ValueError("同一通道的材料不一致")
-        exit_note = "退出设备时有警告，请核对" if data.get("shutdown_error") else ""
+        exit_note = ""
+        if data.get("shutdown_error"):
+            commands = data.get("commands")
+            last = commands[-1] if isinstance(commands, list) and commands else None
+            if isinstance(last, dict) and last.get("event") == "all_close" and last.get("status") == "failed":
+                exit_note = "退出设备时全关指令写入失败，请核对关阀记录"
+            else:
+                exit_note = "退出设备时有警告，请核对"
         trials = data.get("trials") or []
         done = sum(t.get("status") == "completed" and not (t.get("practice") or t.get("is_practice"))
                    for t in trials)
@@ -230,7 +259,9 @@ def read_record(folder, *, inspect_sync=None):
                        and data.get("status") in ("completed", "error", "aborted")
                        and not data.get("ended_at"))
         end_note = "缺少结束时间，等待收尾后刷新。若程序已退出，请核对末次评分与事件表" if missing_end else ""
-        warnings = [end_note, _startup_notice(data), exit_note, notice, *_quality_notes(data, trials)]
+        reviews = tuple(timing_review(t, cfg, by_channel.get(t.get("channel")))
+                        for t in trials if t.get("timing_pass") is False)
+        warnings = [end_note, _startup_notice(data), exit_note, notice, *_quality_notes(data, reviews)]
         notice = " · ".join(filter(None, [_partial_notice(data), *warnings]))
         assignment = data.get("material_assignment")
         original_batch = ""
@@ -247,7 +278,7 @@ def read_record(folder, *, inspect_sync=None):
                       original_batch=original_batch,
                       simulated=data.get("executed") is False or data.get("synthetic_responses") is True,
                       origin=origin or "", completed=done, planned=planned, missing_end=missing_end,
-                      warning=any(warnings))
+                      warning=any(warnings), timing_reviews=reviews)
         if missing_end and record.state == "已完成":
             record.state = "待核对"
         flow = data.get("airflow_l_min", cfg.get("airflow_l_min"))

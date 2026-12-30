@@ -849,9 +849,8 @@ def main(mode, argv=None):
                 session.info["shutdown_error"] = valve.shutdown_error
                 if not valve.startup_error:
                     print("退出关阀或串口释放失败：", valve.shutdown_error, file=sys.stderr, flush=True)
-            if valve.startup_recovered:
-                print(f"串口启动提醒：{valve.port} 首次全关写入超时，重试后写入成功。请核对仪器和气流。",
-                      file=sys.stderr, flush=True)
+            # Successful initialization retries are already in the hardware log
+            # and session snapshot. They do not require a post-run warning.
         if session.timeline is not None:
             status = "error" if "shutdown_error" in session.info else session.info["status"]
             warning = session.timeline.finish(status)
@@ -920,6 +919,6 @@ def main(mode, argv=None):
                       "中的完整数据为准。", flush=True)
             review = [t["trial"] for t in session.trials if t.get("timing_pass") is False]
             if review:
-                print("时序需复核的试次：" + "、".join(map(str, review)), flush=True)
+                print("时序需复核的试次：" + "、".join(map(str, review)) + "。请到数据目录查看时序明细。", flush=True)
             if session.info["status"] == "completed" and "shutdown_error" not in session.info:
                 print("本批已完成并退出控制。", flush=True)

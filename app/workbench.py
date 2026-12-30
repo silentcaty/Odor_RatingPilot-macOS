@@ -1202,7 +1202,7 @@ class Workbench(W.QMainWindow):
         warnings = [line for line in lines if any(flag in line for flag in (
             "实验已中止", "时序需复核", "最新恢复文件", "尚未更新", "呼吸采集警告", "退出呼吸采集失败",
             "关阀失败", "关阀或串口释放失败", "阀门标记记录异常", "监看警告", "退出时保存失败",
-            "串口启动提醒：", "全关检查警告："))]
+            "全关检查警告："))]
         failure = next((line[len(STARTUP_FAILURE_PREFIX):] for line in lines
                         if line.startswith(STARTUP_FAILURE_PREFIX)), "")
         if code or failure:

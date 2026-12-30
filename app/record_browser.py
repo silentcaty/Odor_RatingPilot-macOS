@@ -9,7 +9,7 @@ from operator_zoom import WindowZoom, scaled_style
 from editor import Choice, button, confirm, row
 from participant import read_participant
 from profiles import BUILTIN_PROFILES, DEFAULT_CONFIG, import_record_profile
-from rating_analysis import RatingAnalysis
+from rating_analysis import RatingAnalysis, show_timing_reviews
 from records import _snapshot, export_index, flow_label, is_version_directory, real_directories, scan, scan_real
 from data_sync import sync_blocker
 from theme import BLUE, CheckBox, icon, label, restyle, separator
@@ -121,7 +121,10 @@ class RecordBrowser(W.QDialog):
         notes.setSpacing(5)
         self.detail = _line("formTitle")
         self.hint = _line("muted")
-        notes.addWidget(self.detail)
+        self.review_timing = button("时序明细", self.show_timing, "quiet")
+        heading = row(self.detail, self.review_timing)
+        heading.setStretch(0, 1)
+        notes.addLayout(heading)
         notes.addWidget(self.hint)
         layout.addWidget(self.details)
         self.export = button("导出清单…", self.save_index, "quiet")
@@ -316,6 +319,7 @@ class RecordBrowser(W.QDialog):
         self.participant_info.setEnabled(bool(r))
         self.materials.setEnabled(bool(r and r.materials))
         self.open_run.setEnabled(bool(r))
+        self.review_timing.setVisible(bool(r and r.timing_reviews))
         if not r:
             self.detail.clear()
             self.hint.setText("请选择要查看的记录。" if self.filtered else "可切换目录、材料版本，或清除筛选。")
@@ -330,7 +334,7 @@ class RecordBrowser(W.QDialog):
         if r.missing_end:
             parts = [r.subject, f"已完成 {r.completed} 个试次", "缺少结束时间", r.version]
         elif r.needs_review:
-            parts.append("需核对")
+            parts.append("时序需复核" if r.timing_reviews else "需核对")
         self.detail.setText("   ·   ".join(parts))
         hints = []
         if r.notice:
@@ -351,6 +355,12 @@ class RecordBrowser(W.QDialog):
         if not r.version_id:
             hints.append("缺少版本 ID，请按当时的材料清单核对" if r.materials else "无法确认材料版本")
         self.hint.setText("。".join(hints) or "版本和气味取自本次记录，修改材料表不会改变这里的内容。")
+
+    def show_timing(self):
+        r = self.selected()
+        if r and r.timing_reviews:
+            show_timing_reviews(self, r.version, [
+                (r.subject, "", r.batch, r.date, review) for review in r.timing_reviews])
 
     def show_participant(self):
         r = self.selected()

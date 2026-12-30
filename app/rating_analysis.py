@@ -25,6 +25,57 @@ def value_text(value):
     return "—" if value is None else f"{value:.2f}"
 
 
+def show_timing_reviews(parent, version, rows):
+    """The directory shows the whole run. Analysis shows only accepted scores."""
+    dialog = W.QDialog(parent)
+    dialog.setWindowTitle("时序复核")
+    dialog.setWindowFlag(C.Qt.WindowType.WindowContextHelpButtonHint, False)
+    layout = W.QVBoxLayout(dialog)
+    layout.setContentsMargins(18, 16, 18, 14)
+    layout.setSpacing(12)
+
+    def line(value, style="muted"):
+        widget = label("", style)
+        widget.setTextFormat(C.Qt.TextFormat.PlainText)
+        widget.setTextInteractionFlags(C.Qt.TextInteractionFlag.TextSelectableByMouse)
+        widget.setWordWrap(True)
+        widget.setText(value)
+        return widget
+
+    layout.addWidget(line(f"{version}    ·    {len(rows)} 个试次需复核", "formTitle"))
+    scroll = W.QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(W.QFrame.Shape.NoFrame)
+    body = W.QWidget()
+    stack = W.QVBoxLayout(body)
+    stack.setContentsMargins(0, 0, 4, 0)
+    stack.setSpacing(10)
+    for subject, status, batch, date, review in rows:
+        card = W.QFrame()
+        card.setObjectName("details")
+        lines = W.QVBoxLayout(card)
+        lines.setContentsMargins(14, 12, 14, 12)
+        lines.setSpacing(6)
+        heading = (subject, batch + " 批" if batch else "", date, status)
+        lines.addWidget(line("    ·    ".join(filter(None, heading))))
+        lines.addWidget(line(review.title, "formTitle"))
+        if review.location:
+            lines.addWidget(line(review.location))
+        lines.addWidget(line(review.reason, "attention"))
+        lines.addWidget(line(review.context))
+        stack.addWidget(card)
+    stack.addStretch()
+    scroll.setWidget(body)
+    layout.addWidget(scroll, 1)
+    layout.addWidget(line("气味到达时间根据开阀指令和当次延迟估算，未实测鼻端到达时间。"
+                          "时序提醒不会自动剔除评分。"))
+    layout.addLayout(row(None, button("关闭", dialog.accept)))
+    screen = parent.screen().availableGeometry()
+    dialog.resize(min(630, screen.width()-48), min(301 if len(rows) == 1 else 540, screen.height()-64))
+    dialog.exec()
+    dialog.deleteLater()
+
+
 class SubjectCheck(CheckBox):
     """The entire labelled row is a check target, also controllable by keyboard."""
     def __init__(self, subject):
@@ -440,6 +491,7 @@ class RatingAnalysis(W.QDialog):
         body.setSpacing(16)
         layout.addLayout(body, 1)
         self.note = label("", "attention")
+        self.note.setTextFormat(C.Qt.TextFormat.PlainText)
         self.note.setWordWrap(True)
         layout.addWidget(separator())
         self.inspect = button("查看明细", self.show_review, "quiet")
@@ -576,33 +628,21 @@ class RatingAnalysis(W.QDialog):
                 "已选数据暂无时序提醒。" if self.selected else "当前未纳入被试。")
         if skipped:
             text += f"另有 {skipped} 个需复核的试次来自已排除的被试。"
+        self._warning_details = [
+            (s, "已纳入" if s in self.selected else "已排除", batch, date, review)
+            for s in self.data.participants
+            for batch, date, review in self.data.reviews_by_subject.get(s, ())]
+        if included == 1 and not skipped:
+            subject, _, batch, _, review = self._warning_details[0]
+            text = f"时序需复核    {subject}    ·    {batch} 批    ·    {review.title}。"
         if notes:
             text += "  当前筛选中，" + "、".join(notes) + "。"
         self.note.setText(text)
         restyle(self.note, "attention" if included else "muted")
         self.inspect.setVisible(bool(warnings))
-        self._warning_details = [
-            f"{s}    {'已纳入' if s in self.selected else '已排除'}    {warnings[s]} 个试次"
-            for s in self.data.participants if s in warnings]
 
     def show_review(self):
-        dialog = W.QDialog(self)
-        dialog.setWindowTitle("时序复核")
-        dialog.setWindowFlag(C.Qt.WindowType.WindowContextHelpButtonHint, False)
-        content = W.QVBoxLayout(dialog)
-        content.setContentsMargins(18, 15, 18, 15)
-        content.addWidget(label("当前筛选中有时序提醒的被试", "formTitle"))
-        entries = W.QPlainTextEdit(dialog)
-        entries.setReadOnly(True)
-        entries.setPlainText("\n".join(self._warning_details))
-        content.addWidget(entries)
-        detail = label("可在数据目录搜索编号，查看对应试次。时序提醒不会自动排除评分。")
-        detail.setWordWrap(True)
-        content.addWidget(detail)
-        content.addLayout(row(None, button("关闭", dialog.accept)))
-        dialog.resize(470, 330)
-        dialog.exec()
-        dialog.deleteLater()
+        show_timing_reviews(self, self.data.version_name or self.data.version_id, self._warning_details)
 
     def select_all(self, enabled):
         for check in self.checks.values():
