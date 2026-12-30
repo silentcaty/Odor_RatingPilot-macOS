@@ -4,6 +4,7 @@ from html import escape
 from pathlib import Path
 
 from qt_compat import C, G, W
+from operator_zoom import WindowZoom, scaled_style
 
 from editor import Choice, button, confirm, row
 from participant import read_participant
@@ -58,6 +59,8 @@ class RecordBrowser(W.QDialog):
     def __init__(self, root, parent=None):
         super().__init__(parent)
         self.setWindowTitle("数据目录")
+        self.zoom = WindowZoom(self)
+        self.zoom.changed.connect(self.apply_zoom)
         self.setWindowFlag(C.Qt.WindowType.WindowContextHelpButtonHint, False)
         screen = W.QApplication.primaryScreen().availableGeometry()
         self.resize(min(1060, screen.width()-48), min(670, screen.height()-64))
@@ -172,18 +175,38 @@ class RecordBrowser(W.QDialog):
                         self.versions.setCurrentIndex(i)
                         break
 
+    def apply_zoom(self, percent):
+        self.setWindowTitle("数据目录" + (f"   ·   {percent}%" if percent != 100 else ""))
+        self.setStyleSheet(scaled_style(percent))
+        self.category.setMinimumWidth(round(136*max(1, percent/100)))
+        self.adjust_columns(self.size())
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        width = event.size().width()
+        self.adjust_columns(event.size())
+
+    def adjust_columns(self, size):
+        scale = self.zoom.percent/100
+        width = size.width()/scale
         self.table.setColumnHidden(8, width < 1080)
-        self.table.setColumnWidth(0, max(162, self.table.fontMetrics().horizontalAdvance("2026-12-30 12:30:00") + 18))
-        self.table.setColumnWidth(1, 150 if width >= 1120 else 105 if width >= 860 else 80)
-        self.table.setColumnWidth(4, 92 if width >= 860 else 82)
-        self.table.setColumnWidth(6, 92 if width >= 860 else 78)
-        self.table.setColumnWidth(7, 111 if width >= 860 else 99)
-        self.table.verticalHeader().setDefaultSectionSize(46 if width >= 880 else 39)
-        self.layout().setSpacing(9 if event.size().height() < 610 else 12)
-        self.path.setMaximumWidth(max(225, width-183))
+        stamp = self.table.fontMetrics().horizontalAdvance("2026-12-30 12:30:00") + 18
+        self.table.setColumnWidth(0, max(round(162*scale), stamp))
+        cols = {1: 150 if width >= 1120 else 105 if width >= 860 else 80,
+                3: 56, 4: 92 if width >= 860 else 82, 5: 86,
+                6: 92 if width >= 860 else 78, 7: 111 if width >= 860 else 99, 8: 105}
+        for index, pixels in cols.items():
+            self.table.setColumnWidth(index, round(pixels*scale))
+        # A stretched column can collapse to the width of two characters.
+        header = self.table.horizontalHeader()
+        small = width < 810
+        mode = W.QHeaderView.ResizeMode.Interactive if small else W.QHeaderView.ResizeMode.Stretch
+        if header.sectionResizeMode(2) != mode:
+            header.setSectionResizeMode(2, mode)
+        if small:
+            self.table.setColumnWidth(2, round(128*scale))
+        self.table.verticalHeader().setDefaultSectionSize(round((46 if width >= 880 else 39)*scale))
+        self.layout().setSpacing(9 if size.height() < 610 else 12)
+        self.path.setMaximumWidth(max(225, size.width()-round(183*scale)))
         self.update_detail()
 
     def reload(self):
@@ -381,7 +404,9 @@ class RecordBrowser(W.QDialog):
             return
         version = key[0] if key else current.version_id
         # The record search chooses an initial version, never silently excludes subjects.
-        RatingAnalysis(self.records, version, self.category.currentIndex() == 1, self.root, self).exec()
+        dialog = RatingAnalysis(self.records, version, self.category.currentIndex() == 1, self.root, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def show_sync(self):
         if self.category.currentIndex() != 0:

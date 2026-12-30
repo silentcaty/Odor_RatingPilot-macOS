@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from qt_compat import C, G, W, MACOS, enable_high_dpi
+from operator_zoom import WindowZoom, scaled_style
 
 from displays import qt_display_keys
 from editor import Choice, MaterialEditor, button, confirm, row
@@ -286,29 +287,53 @@ class Workbench(W.QMainWindow):
         self.profile_changed(initial=True)
         screen = W.QApplication.primaryScreen().availableGeometry()
         self._compact = self._dense = None
+        self.zoom = WindowZoom(self)
+        self.zoom.changed.connect(self.apply_zoom)
+        self._title = self.windowTitle()
         self.resize(min(1220, max(750, screen.width()-38)), min(900, max(515, screen.height()-62)))
+
+    def apply_zoom(self, percent):
+        self.setWindowTitle(self._title + (f"   ·   {percent}%" if percent != 100 else ""))
+        self.centralWidget().setStyleSheet(scaled_style(percent))
+        # Keep the operating mode and batch direction unambiguous at larger sizes.
+        for field, base in ((self.mode, 130), (self.batch_order, 114), (self.airflow, 100),
+                            (self.subject_gender, 106), (self.room, 72)):
+            field.setMinimumWidth(round(base*max(1, percent/100)))
+        self._compact = self._dense = None
+        self.adjust_panels(self.size())
+        self.editor.zoom_columns(percent)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        compact = event.size().width() < 925
+        self.adjust_panels(event.size())
+
+    def adjust_panels(self, size):
+        scale = self.zoom.percent/100
+        compact = size.width() < 925*scale
         if compact != self._compact:
             self._compact = compact
-            self.sidebar.setFixedWidth(68 if compact else 192)
-            self.brand.setFixedHeight(36 if compact else 116)
+            self.sidebar.setFixedWidth(max(68, round((68 if compact else 192)*scale)))
+            self.brand.setFixedHeight(round((36 if compact else 116)*scale))
             self.side_section.setVisible(not compact)
             for action, _, title in self.nav + self.tools:
                 action.setText("" if compact else "  " + title)
-        pad = 18 if event.size().width() < 1060 else 32
+        pad = 18 if size.width() < 1060 else 32
         self.editor.layout().setContentsMargins(pad, 22, pad, 16)
-        self.fit_run_size(event.size())
+        self.fit_run_size(size)
         self._device_layout.setContentsMargins(pad, 22, pad, 20)
-        self.editor.table.verticalHeader().setDefaultSectionSize(
-            max(27, min(32, (event.size().height()-257)//20)))
+        row_height = max(27, min(32, (size.height()-257)//20))
+        header = self.editor.table.verticalHeader()
+        header.setMinimumSectionSize(round(26*scale))
+        header.setDefaultSectionSize(round(row_height*scale))
+        header = self.editor.connections.verticalHeader()
+        header.setMinimumSectionSize(round(26*scale))
+        header.setDefaultSectionSize(round(34*scale))
 
     def fit_run_size(self, size):
         # Real control adds a safety panel and a recording row. Keep both in view.
         minimum = 790 if self.mode.currentIndex() == 1 else 695
-        dense = size.height() < minimum or size.width() < 900
+        scale = self.zoom.percent/100
+        dense = size.height() < minimum*scale or size.width() < 900*scale
         if dense != self._dense:
             self._dense = dense
             self.fit_run_page(dense)
@@ -404,7 +429,7 @@ class Workbench(W.QMainWindow):
         frame.setContentsMargins(30, 22, 30, 19)
         frame.setSpacing(15)
         self.mode = choice("演示模式", "真实控制")
-        self.mode.setMinimumWidth(124)
+        self.mode.setMinimumWidth(130)
         self.mode.setAccessibleName("运行模式")
         frame.addLayout(row(label("实验准备", "title"), None, self.mode))
 
@@ -447,18 +472,16 @@ class Workbench(W.QMainWindow):
         self.subject_age.setPlaceholderText("周岁")
         self.subject_age.setMinimumWidth(64)
         self.subject_gender = choice("未填写", *GENDERS[1:])
-        self.subject_gender.setMinimumWidth(95)
+        self.subject_gender.setMinimumWidth(106)
         for field, title in ((self.subject_name, "姓名"), (self.subject_age, "年龄"),
                              (self.subject_gender, "性别")):
             field.setAccessibleName(title)
             field.setToolTip("姓名、年龄、性别均可选填，仅保存在本机，不随评分同步。")
-        self._subject_id = ""
-        self.subject.textChanged.connect(self.subject_changed)
-        self.subject.editingFinished.connect(self.bind_registration)
-        self.subject_name.textChanged.connect(self.bind_registration)
-        self.subject_age.textChanged.connect(self.bind_registration)
-        self.subject_gender.currentIndexChanged.connect(self.bind_registration)
-        self.room.setMinimumWidth(68)
+        self.subject.setToolTip("编号可最后填写。修改编号会保留登记信息，换人时请点「清空登记」。")
+        self.clear_registration = button("清空登记", self.confirm_registration_reset, "quiet")
+        self.clear_registration.setToolTip("清空编号、姓名、年龄和性别，保留实验设置与已保存的记录")
+        self.clear_registration.setStyleSheet("QPushButton#quiet {padding: 0 3px; min-height: 0;}")
+        self.room.setMinimumWidth(72)
         self.airflow = W.QLineEdit(str(DEFAULT_AIRFLOW))
         self.airflow.setMinimumWidth(100)
         self.airflow.setTextMargins(0, 0, 45, 0)
@@ -504,7 +527,7 @@ class Workbench(W.QMainWindow):
         self._registration = fields
         private = row(glyph("lock", 14, "#5d747b"), label("姓名、年龄、性别只保存在本机", "minor"))
         private.setSpacing(5)
-        fields.addLayout(row(label("被试信息", "formTitle"), None, private))
+        fields.addLayout(row(label("被试信息", "formTitle"), None, private, self.clear_registration))
         fields.addLayout(field_grid([("被试编号", self.subject, 5), ("姓名", self.subject_name, 5),
                                      ("年龄", self.subject_age, 3), ("性别", self.subject_gender, 3),
                                      ("房间", self.room, 3)]))
@@ -971,25 +994,28 @@ class Workbench(W.QMainWindow):
     def task_name(self):
         return ("dimensions", "memory")[self.task.currentIndex()]
 
-    def bind_registration(self):
-        # If a name was entered first, let the operator finish typing the initial ID.
-        self._subject_id = self.subject.text().strip()
-
-    def subject_changed(self, text):
+    def reset_registration(self):
+        # Only an explicit reset or finishing this participant starts a new
+        # registration. setText also drops the prior participant's undo history.
+        for field in (self.subject, self.subject_name, self.subject_age):
+            field.setText("")
+        self.subject_gender.setCurrentIndex(0)
         if self._deferred:
             self._deferred = ""
             self.describe_run()
-        # Keep the same registration while changing batches or retrying a run.
-        if self._subject_id and text.strip() != self._subject_id:
-            # Reset undo history as well, so the next person cannot recover prior entries.
-            self.subject_name.setText("")
-            self.subject_age.setText("")
-            self.subject_gender.setCurrentIndex(0)
+
+    def confirm_registration_reset(self):
+        if (self.subject.text() or self.subject_name.text() or self.subject_age.text()
+                or self.subject_gender.currentIndex()):
+            if not confirm(self, "清空登记", "清空当前编号、姓名、年龄和性别？\n已保存的实验记录、房间和实验设置都会保留。",
+                           accept_text="清空登记"):
+                return
+        self.reset_registration()
+        self.subject.setFocus()
 
     def run_task(self):
         real = self.mode.currentIndex() == 1
         subject = self.subject.text().strip()
-        self.bind_registration()
         try:
             details = normalize_participant(subject, self.subject_name.text(), self.subject_age.text(),
                                             GENDERS[self.subject_gender.currentIndex()])
@@ -1216,11 +1242,11 @@ class Workbench(W.QMainWindow):
         current = self.batch.currentIndex()
         self.clear_hardware_check()
         if not self.next_batch.isChecked() or not order:
-            self.subject.clear()
+            self.reset_registration()
             self.order_changed()
             return
         if current == order[-1]:
-            self.subject.clear()
+            self.reset_registration()
             if len(order) > 1 and self.reverse_next.isChecked():
                 self.batch_order.setCurrentIndex(1 - self.batch_order.currentIndex())
                 # Persist only the next starting direction. An external edit

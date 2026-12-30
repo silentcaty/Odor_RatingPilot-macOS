@@ -88,8 +88,7 @@ class RegistrationTests(unittest.TestCase):
         win.subject.setText("S02")
         win.subject_name.setText("测试乙")
         win.subject.setText("S03")
-        self.assertEqual(self.details(), ("", "", "未填写"))
-        self.assertFalse(win.subject_name.isUndoAvailable())
+        self.assertEqual(self.details(), ("测试乙", "", "未填写"))
 
     def details(self):
         w = self.win
@@ -104,7 +103,37 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(win.subject_name.text(), "测试乙")
         win.subject.editingFinished.emit()
         win.subject.setText("S03")
-        self.assertEqual(win.subject_name.text(), "")
+        self.assertEqual(self.details(), ("测试乙", "23", "女"))
+        win.subject.selectAll()
+        win.subject.backspace()
+        win.subject.editingFinished.emit()
+        self.assertEqual(self.details(), ("测试乙", "23", "女"))
+        win.subject.insert("S05")
+        with patch.object(win, "launch") as launch:
+            win.run_task()
+        self.assertEqual(launch.call_args.kwargs["participant_details"],
+                         normalize_participant("S05", "测试乙", 23, "女"))
+
+    def test_explicit_reset_and_finished_single_batch_clear_only_registration(self):
+        w = self.win
+        w.room.setCurrentIndex(1)
+        w.airflow.setText("4.5")
+        with patch("workbench.confirm", return_value=False):
+            w.clear_registration.click()
+        self.assertEqual((w.subject.text(), self.details()), ("S01", ("测试甲", "23", "女")))
+        with patch("workbench.confirm", return_value=True):
+            w.clear_registration.click()
+        self.assertEqual((w.subject.text(), self.details()), ("", ("", "", "未填写")))
+        w.next_batch.setChecked(False)
+        for widget, value in ((w.subject, "S02"), (w.subject_name, "甲"), (w.subject_age, "26")):
+            widget.insert(value)
+        w.subject_gender.setCurrentIndex(1)
+        w.advance_batch()
+        for widget in (w.subject, w.subject_name, w.subject_age):
+            self.assertFalse(widget.isUndoAvailable())
+            self.assertEqual(widget.text(), "")
+        self.assertEqual(w.subject_gender.currentIndex(), 0)
+        self.assertEqual((w.room.currentText(), w.airflow.text()), ("2", "4.5"))
 
     def test_bad_age_is_rejected_before_launch(self):
         self.win.subject_age.setText("22.2")

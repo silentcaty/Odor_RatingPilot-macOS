@@ -381,8 +381,10 @@ class MaterialEditor(W.QWidget):
         self.connections.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setItemDelegate(BatchDivider(self.table, 11, range(NAME-1, self.table.columnCount())))
         self.connections.setItemDelegate(BatchDivider(self.connections, 6, (0, 3)))
-        for table, widths in ((self.table, (62, 66, 72, 78, 190, 196, 92, 92, 88, 128, 172)),
-                              (self.connections, (62, 68, 62, 200, 68, 62, 200))):
+        self._sheet_widths = ((self.table, (62, 66, 72, 78, 190, 196, 92, 92, 88, 128, 172)),
+                              (self.connections, (62, 68, 62, 200, 68, 62, 200)))
+        self._sheet_percent = 100
+        for table, widths in self._sheet_widths:
             table.verticalHeader().hide()
             table.verticalHeader().setMinimumSectionSize(26)
             table.verticalHeader().setDefaultSectionSize(28 if table is self.table else 34)
@@ -413,16 +415,24 @@ class MaterialEditor(W.QWidget):
         layout.addLayout(footer)
         self.reload()
 
+    def zoom_columns(self, percent):
+        self._sheet_percent = percent
+        for table, widths in self._sheet_widths:
+            header = table.horizontalHeader()
+            for col, width in enumerate(widths):
+                if not table.isColumnHidden(col) and header.sectionResizeMode(col) == W.QHeaderView.ResizeMode.Interactive:
+                    table.setColumnWidth(col, round(width*percent/100))
+
     def show_more(self, enabled):
         self.options.setVisible(enabled)
         for col in range(CONCENTRATION+1, self.table.columnCount()):
             self.table.setColumnHidden(col, not enabled)
-        for col, width in ((NAME, 190), (CONCENTRATION, 196)):
+        for col in (NAME, CONCENTRATION):
             mode = W.QHeaderView.ResizeMode.Interactive if enabled else W.QHeaderView.ResizeMode.Stretch
             self.table.horizontalHeader().setSectionResizeMode(col, mode)
-            if enabled:
-                self.table.setColumnWidth(col, width)
-        if not enabled:
+        if enabled:
+            self.zoom_columns(self._sheet_percent)
+        else:
             self.table.horizontalScrollBar().setValue(0)
 
     def reload(self, preserve_selection=False):
