@@ -14,6 +14,9 @@ if [[ -z "$python" ]]; then
     done
 fi
 if [[ ! -f "$python" || ! -x "$python" ]]; then
+    if [[ "${ODOR_FINDER:-}" == 1 ]]; then
+        /usr/bin/osascript -e 'display alert "找不到 PsychoPy" message "请将 PsychoPy.app 放进应用程序，再运行 02 环境检查。"'
+    fi
     echo "未找到可执行的 Python。请将 PsychoPy.app 放入“应用程序”，或通过 ODOR_PYTHON 指定解释器完整路径。" >&2
     exit 1
 fi

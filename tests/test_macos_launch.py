@@ -106,6 +106,19 @@ class PortableEntryTests(unittest.TestCase):
             [str(script), *args], env=dict(os.environ, ODOR_PYTHON=python),
             cwd=ROOT / "tests", capture_output=True, encoding="utf-8", errors="replace", timeout=30)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Finder launcher permissions")
+    def test_finder_launcher_finds_its_project_from_another_directory(self):
+        sys.path.insert(0, str(ROOT / "app"))
+        self.addCleanup(sys.path.pop, 0)
+        from desktop_entry import ensure_launcher
+        shutil.copy2(ROOT / "macos/launch.sh", self.root / "macos/launch.sh")
+        bundle = ensure_launcher(self.root)
+        result = subprocess.run([str(bundle / "Contents/MacOS/OdorRatingPilot")],
+                                env=dict(os.environ, ODOR_PYTHON=sys.executable),
+                                cwd=self.root.parent, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), ["console"])
+
     def test_launcher_preserves_arguments_and_dispatches_self_check(self):
         args = ["dimensions", "--participant", "中文 编号", "--plan"]
         result = self.launch(*args)

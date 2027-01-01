@@ -22,6 +22,7 @@ def url(project):
 
 def git(root, *args, raw=False):
     output = subprocess.check_output(["git", *args], cwd=root, timeout=180,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                      env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
     return output if raw else output.decode("utf-8").strip()
 

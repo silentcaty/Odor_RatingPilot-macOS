@@ -6,9 +6,9 @@
 
 ## 不接仪器，先试一次评分
 
-> **新电脑先做这一步。** 安装 [PsychoPy Standalone 的 Mac 版](https://psychopy.org/download.html)，将 `PsychoPy.app` 放进「应用程序」。在 [macOS 版下载页](https://github.com/silentcaty/Odor_RatingPilot-macOS/releases/latest) 的 **Assets** 下下载以 `Odor_RatingPilot-macOS_v` 开头的 ZIP。完整解压到本机可写文件夹，双击 `02_环境检查.command`，检查通过后再启动。
+> **新电脑先做这一步。** 安装 [PsychoPy Standalone 的 Mac 版](https://psychopy.org/download.html)，将 `PsychoPy.app` 放进「应用程序」。在 [macOS 版下载页](https://github.com/silentcaty/Odor_RatingPilot-macOS/releases/latest) 的 **Assets** 下下载以 `Odor_RatingPilot-macOS_v` 开头的 ZIP。完整解压到本机可写文件夹，双击 `02_环境检查.command`，检查通过后会在本机生成应用图标。
 
-双击 **`01_启动程序.command`**。演示时不用连接仪器。运行中保留终端窗口。如启动受阻，参照[启动排查](docs/维护与排查.md)。
+双击文件夹里的 **气味评分实验.app**。可以把这个图标拖到程序坞，保留应用和程序文件夹的相对位置。点击启动画面或按空格可跳过动画。没有图标时，先用 **01_启动程序.command** 打开一次。演示时不用连接仪器。
 
 1. 在 **味源盒与分批** 选「演示 · 20 种（原表前 20 项）」，点右上角 **去评分**。
 2. 填被试编号 `test01`，选「四维评分」和 **I 批**。勾选「评分练习」，确认右上角是「演示模式」，点 **开始演示**。
@@ -115,7 +115,7 @@
 
 ## 程序怎么更新？
 
-从 **v5.5.0** 起，等实验结束、关闭旧窗口后，照常双击 **01_启动程序**。联网时会检查并自动安装本系统的新正式版。材料表、数据和本机设置留在原处。离线也能用当前版，启动不会上传实验数据。
+实验结束后关闭旧窗口，再双击 **气味评分实验**。联网时会自动检查并安装新版，离线时继续用当前版。原来的材料表、数据和设置都会保留，启动时不会上传实验数据。旧版还没有图标时，仍可用 **01_启动程序** 更新。
 
 还在用旧版？先按[首次升级步骤](docs/发布与更新.md#第一次升级到自动更新版)操作一次。**04_获取新版** 仍可单独下载一份新程序。
 

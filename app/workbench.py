@@ -1285,14 +1285,22 @@ class Workbench(W.QMainWindow):
 
 def main():
     enable_high_dpi()
-    app = W.QApplication(sys.argv)
+    app = W.QApplication.instance() or W.QApplication(sys.argv)
+    opening = getattr(app, "opening", None)
+    app.opening = None
+    app.setQuitOnLastWindowClosed(True)
     setup_theme(app)
     try:
         window = Workbench()
         if "--demo" in sys.argv:
             window.show_demo()
     except (ValueError, KeyError, OSError) as exc:
+        if opening:
+            opening.hide()
         W.QMessageBox.critical(None, "控制台启动失败", f"请运行环境检查，并核对 config 文件夹。\n{exc}")
         return 1
     window.show()
+    if opening:
+        opening.hide()
+        opening.deleteLater()
     return app.exec()

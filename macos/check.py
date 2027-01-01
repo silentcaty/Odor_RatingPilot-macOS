@@ -121,6 +121,12 @@ def main():
         print(f"共有 {failures} 项失败。请完整解压到可写目录，并检查上面的解释器路径。")
         print("缺少依赖时请安装 PsychoPy Standalone，可用 ODOR_PYTHON 指定其 Python 解释器。详见 README.md。")
         return 1
+    sys.path.insert(0, str(ROOT / "app"))
+    try:
+        from desktop_entry import try_launcher
+        try_launcher(ROOT, repair=True)
+    finally:
+        sys.path.pop(0)
     print("环境自检通过。未打开实验窗口或连接设备。请先用演示模式核对显示与流程。")
     return 0
 

@@ -1,4 +1,4 @@
-"""Before importing Qt or experiment code, update this installation if it is idle."""
+"""Check the installation before importing the workbench or starting a trial."""
 import concurrent.futures
 import filecmp
 import importlib.util
@@ -90,6 +90,7 @@ def _fast_forward(root, project, tag):
         ["git", "-c", "credential.helper=", "-c", "http.extraHeader=", "-c", "http.followRedirects=false",
          "fetch", "--quiet", "--no-tags", "--recurse-submodules=no", "origin", "main", ref + ":" + ref],
         cwd=root, check=True, timeout=20, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never"))
     git = paired.git
     target = git(root, "rev-parse", "FETCH_HEAD")
@@ -185,15 +186,19 @@ def _install(root, stage):
         raise
 
 
-def update(root):
+def update(root, notify=None):
     platform = "macos" if (root / "macos/launch.sh").is_file() else "windows"
     release = _load(root / platform / "update.py")
     current = release.version((root / "VERSION").read_bytes())
     print(f"当前版本 v{current}，正在检查更新……", flush=True)
+    if notify:
+        notify("正在检查更新")
     tag, asset = _latest(release)
     if tuple(map(int, tag[1:].split("."))) <= tuple(map(int, current.split("."))):
         return False
     print(f"发现 {tag}，正在更新程序，保留本机材料、数据和设置……", flush=True)
+    if notify:
+        notify(f"正在更新至 {tag}")
     if os.path.lexists(root / ".git"):
         _fast_forward(root, release.PROJECT, tag)
     else:
@@ -207,34 +212,42 @@ def update(root):
             package = Path(temp) / asset["name"]
             package.write_bytes(_online(download, 30))
             stage = Path(temp) / "new"
+            if notify:
+                notify("正在校验新版")
             release.verify(package, asset["digest"], stage)
             _install(root, stage)
     print(f"已更新至 {tag}。", flush=True)
     return True
 
 
-def launch(root, console, main):
-    """Only the console checks online. Never replace code used by another session."""
+def _check(root, notify=None):
+    with (root / ".odor-runtime.lock").open("a+b") as writer:
+        if not _lock(writer, exclusive=True):
+            return False
+        reload = _recover(root)
+        if os.environ.get("ODOR_SKIP_UPDATE") != "1":
+            try:
+                reload = update(root, notify) or reload
+            except Exception:
+                # A failed download must never block a working offline installation.
+                if (root / PENDING).exists():
+                    raise
+                print("本次未能自动更新，继续使用本机版本。可稍后运行 04_获取新版。", flush=True)
+        return reload
+
+
+def launch(root, console, main, *, prepare=None):
+    """The visual launcher may schedule the check. The GUI stays on the main thread."""
     lock = root / ".odor-runtime.lock"
     reload = False
     if console:
-        with lock.open("a+b") as writer:
-            if _lock(writer, exclusive=True):
-                reload = _recover(root)
-                if os.environ.get("ODOR_SKIP_UPDATE") != "1":
-                    try:
-                        reload = update(root) or reload
-                    except Exception:
-                        # A failed download must never block a working offline installation.
-                        if (root / PENDING).exists():
-                            raise
-                        print("本次未能自动更新，继续使用本机版本。可稍后运行 04_获取新版。", flush=True)
+        reload = prepare(lambda notify: _check(root, notify)) if prepare else _check(root)
     with lock.open("a+b") as reader:
         if not _lock(reader, exclusive=False) or (root / PENDING).exists():
             print("更新尚未结束，请稍后重新启动主试控制台。", flush=True)
             return 1
         if reload:
-            # No application modules have been imported. Dispatch the installed launcher
+            # The workbench has not been imported. Dispatch the installed launcher
             # once under our shared lock, without recursive checks or a second window.
             main = runpy.run_path(str(root / "run.py"))["main"]
         return main()
