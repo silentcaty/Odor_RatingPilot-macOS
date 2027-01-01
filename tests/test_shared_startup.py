@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import plistlib
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -54,28 +55,64 @@ class LogoTests(unittest.TestCase):
             size, offset = struct.unpack_from("<II", ico, 6 + i * 16 + 8)
             self.assertEqual(G.QImage.fromData(bytes(ico[offset:offset+size])).width(), side)
 
-    def test_finder_bundle_is_relative_and_never_replaces_an_unrelated_app(self):
+    def test_finder_uses_a_path_argument_not_generated_shell_code(self):
+        self.assertIn("stringByDeletingLastPathComponent", entry._FINDER)
+        self.assertIn('stringByAppendingPathComponent:"macos/launch.sh"', entry._FINDER)
+        self.assertIn('setArguments:{scriptPath, "console"}', entry._FINDER)
+        self.assertNotIn("do shell script", entry._FINDER)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Requires the macOS applet runtime")
+    def test_finder_bundle_is_native_signed_and_preserves_other_apps(self):
         with tempfile.TemporaryDirectory(prefix="气味 空格 ") as folder:
             root = Path(folder)
             (root / "macos").mkdir()
             (root / "macos/launch.sh").touch()
             (root / "run.py").touch()
-            with patch.object(entry, "sys", SimpleNamespace(platform="darwin")):
-                app = entry.ensure_launcher(root)
-                contents = app / "Contents"
-                plist = plistlib.loads((contents / "Info.plist").read_bytes())
-                executable = contents / "MacOS" / plist["CFBundleExecutable"]
-                self.assertTrue(executable.read_bytes().startswith(b"#!/bin/bash\n"))
-                self.assertNotIn(str(root), executable.read_text(encoding="utf-8"))
-                self.assertIn("macos/launch.sh console", executable.read_text(encoding="utf-8"))
-                icon = (contents / "Resources" / plist["CFBundleIconFile"]).read_bytes()
-                self.assertEqual(struct.unpack_from(">4sI", icon), (b"icns", len(icon)))
-                if os.name == "posix":
-                    self.assertTrue(os.access(executable, os.X_OK))
-                (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "other"}))
-                with self.assertRaises(FileExistsError):
-                    entry.ensure_launcher(root, repair=True)
-                self.assertIn(b"other", (contents / "Info.plist").read_bytes())
+            app = entry.ensure_launcher(root)
+            contents = app / "Contents"
+            plist = plistlib.loads((contents / "Info.plist").read_bytes())
+            executable = contents / "MacOS" / plist["CFBundleExecutable"]
+            self.assertFalse(executable.read_bytes().startswith(b"#!"))
+            self.assertTrue(plist["NSDocumentsFolderUsageDescription"])
+            self.assertTrue((contents / "Resources/Scripts/main.scpt").is_file())
+            subprocess.run(["/usr/bin/codesign", "--verify", str(app)], check=True)
+            icon = (contents / "Resources" / plist["CFBundleIconFile"]).read_bytes()
+            self.assertEqual(struct.unpack_from(">4sI", icon), (b"icns", len(icon)))
+            if os.name == "posix":
+                self.assertTrue(os.access(executable, os.X_OK))
+            (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "other"}))
+            with self.assertRaises(FileExistsError):
+                entry.ensure_launcher(root, repair=True)
+            self.assertIn(b"other", (contents / "Info.plist").read_bytes())
+
+    @unittest.skipUnless(sys.platform == "darwin", "Requires the macOS applet runtime")
+    def test_finder_upgrades_legacy_once_and_keeps_it_if_build_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "macos").mkdir()
+            (root / "macos/launch.sh").touch()
+            (root / "run.py").touch()
+            bundle = root / (entry.NAME + ".app")
+            contents = bundle / "Contents"
+            script = contents / "MacOS/OdorRatingPilot"
+            script.parent.mkdir(parents=True)
+            script.write_bytes(b"#!/bin/bash\n")
+            meta = dict(CFBundleIdentifier=entry.IDENTIFIER, CFBundleVersion="1",
+                        CFBundleExecutable=script.name)
+            (contents / "Info.plist").write_bytes(plistlib.dumps(meta))
+            with patch.object(entry, "_compile_mac", side_effect=OSError("compile")):
+                self.assertFalse(entry.try_launcher(root))
+            self.assertEqual(script.read_bytes(), b"#!/bin/bash\n")
+            self.assertEqual(entry.ensure_launcher(root), bundle)
+            self.assertEqual(entry._mac_version(bundle), entry._MAC_VERSION)
+            with patch.object(entry, "_compile_mac") as compile_mac:
+                self.assertEqual(entry.ensure_launcher(root), bundle)
+                compile_mac.assert_not_called()
+            extra = contents / "my-file"
+            extra.write_bytes(b"keep")
+            with self.assertRaises(FileExistsError):
+                entry.ensure_launcher(root, repair=True)
+            self.assertEqual(extra.read_bytes(), b"keep")
 
     def test_missing_shell_component_does_not_block_console(self):
         with patch.object(entry, "ensure_launcher", side_effect=ImportError("shell missing")):

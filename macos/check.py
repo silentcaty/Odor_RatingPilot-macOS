@@ -124,7 +124,9 @@ def main():
     sys.path.insert(0, str(ROOT / "app"))
     try:
         from desktop_entry import try_launcher
-        try_launcher(ROOT, repair=True)
+        if not try_launcher(ROOT, repair=True):
+            print("环境检查通过，但未能重建应用图标。请保留原有文件，先用 01_启动程序.command。")
+            return 1
     finally:
         sys.path.pop(0)
     print("环境自检通过。未打开实验窗口或连接设备。请先用演示模式核对显示与流程。")

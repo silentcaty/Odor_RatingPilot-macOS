@@ -23,6 +23,11 @@ def main():
             print(f"无法初始化本机配置，请检查 config/defaults.json 和目录写入权限。{exc}", file=sys.stderr)
             return 1
     if command == "console":
+        # In a live upgrade from 5.10.0 the original splash already imported
+        # the shell-only builder. Use the installed one once on that handoff.
+        entry = sys.modules.get("desktop_entry")
+        if sys.platform == "darwin" and entry is not None and not hasattr(entry, "_MAC_VERSION"):
+            runpy.run_path(str(APP / "desktop_entry.py"))["try_launcher"](ROOT)
         from startup import show_console
         return show_console(ROOT)
     if command in ("dimensions", "memory"):

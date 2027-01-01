@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +72,18 @@ class PortableEntryTests(unittest.TestCase):
         check_lab.check_paths(self.root)
         self.assertEqual(config.stat().st_mtime_ns, before)
 
+    def test_check_reports_an_unrepairable_app(self):
+        entry = Mock()
+        entry.try_launcher.return_value = False
+        checks = {name: Mock(return_value="ok") for name in
+                  ("check_paths", "check_protocol", "mac_display", "qt_version",
+                   "serial_version", "plot_version", "psychopy_version")}
+        with patch.multiple(check_lab, ROOT=self.root, **checks), \
+                patch.dict(sys.modules, desktop_entry=entry), patch("builtins.print") as output:
+            self.assertEqual(check_lab.main(), 1)
+        entry.try_launcher.assert_called_once_with(self.root, repair=True)
+        self.assertIn("01_启动程序.command", output.call_args.args[0])
+
     def test_update_dispatch_does_not_initialize_local_settings(self):
         config = self.copy_clean_checkout()
         (self.root/"macos/update.py").write_text("import sys\nprint(sys.argv[1:])", encoding="utf-8")
@@ -118,6 +131,45 @@ class PortableEntryTests(unittest.TestCase):
                                 cwd=self.root.parent, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["console"])
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("ODOR_TEST_FINDER") == "1",
+                         "Opt in from a logged-in macOS desktop")
+    def test_launch_services_opens_a_moved_app_without_a_terminal(self):
+        sys.path.insert(0, str(ROOT / "app"))
+        self.addCleanup(sys.path.pop, 0)
+        from desktop_entry import ensure_launcher
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            project = parent / "old"
+            (project / "macos").mkdir(parents=True)
+            shutil.copy2(ROOT / "macos/launch.sh", project / "macos/launch.sh")
+            (project / "run.py").write_text(
+                "import os, sys\nfrom pathlib import Path\n"
+                "assert sys.argv[1:] == ['console'] and os.environ['ODOR_FINDER'] == '1'\n"
+                "Path('opened').write_text('ok')\n", encoding="utf-8")
+            app = ensure_launcher(project)
+            moved = parent / "气味 测试 ' &"
+            project.rename(moved)
+            subprocess.run(["/usr/bin/open", "-n", "-g", "-W", "--env",
+                            "ODOR_PYTHON=" + sys.executable, str(moved / app.name)],
+                           check=True, timeout=30, cwd=parent)
+            self.assertEqual((moved / "opened").read_text(), "ok")
+
+    def test_hot_update_rebuilds_the_legacy_finder_entry_on_first_launch(self):
+        spec = importlib.util.spec_from_file_location("updated_run", ROOT / "run.py")
+        updated = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(updated)
+        repair = Mock()
+        startup = Mock()
+        modules = dict(desktop_entry=object(), startup=startup, profiles=Mock())
+        modules["profiles"].install_release_profiles.return_value = []
+        with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["run.py", "console"]), \
+                patch.object(sys, "path", sys.path.copy()), patch.object(sys, "platform", "darwin"), \
+                patch.object(updated.runpy, "run_path", return_value={"try_launcher": repair}) as load:
+            updated.main()
+        load.assert_called_once_with(str(ROOT / "app/desktop_entry.py"))
+        repair.assert_called_once_with(ROOT)
+        startup.show_console.assert_called_once_with(ROOT)
 
     def test_launcher_preserves_arguments_and_dispatches_self_check(self):
         args = ["dimensions", "--participant", "中文 编号", "--plan"]
